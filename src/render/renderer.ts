@@ -2,9 +2,10 @@ import * as THREE from 'three'
 import type { ClientEvent, View } from '../net/client.ts'
 import type { VisibleProjectile } from '../net/flights.ts'
 import { type PlayerState, eyeOf, weaponOf } from '../sim/player.ts'
-import type { Rules } from '../sim/rules.ts'
+import type { Rules, WeaponDef } from '../sim/rules.ts'
 import { Effects } from './effects.ts'
 import { Chef, type WeaponModel, createWeapon, material, playerColor, projectileGeometry } from './models.ts'
+import { reloadTurn } from './launcher.ts'
 import { createRestaurant } from './restaurant.ts'
 
 const FOV = 80
@@ -15,9 +16,14 @@ const CRUMBS: Record<string, readonly number[]> = {
 }
 const HAND: Record<string, THREE.Vector3> = {
   'maki-pistol': new THREE.Vector3(0.29, -0.29, -0.66),
-  'ebi-launcher': new THREE.Vector3(0.3, -0.36, -0.56),
+  'ebi-launcher': new THREE.Vector3(0.34, -0.44, -0.62),
 }
 
+/** Where the launcher is held while its owner feeds it. */
+const FEEDING = new THREE.Vector3(0.2, -0.24, -1.5)
+const FEEDING_TURN = Math.PI - 0.5
+
+const reloadProgress = (p: PlayerState, def: WeaponDef): number | null => (p.reload > 0 ? 1 - p.reload / def.reload : null)
 const damp = (from: number, to: number, rate: number, dt: number): number => to + (from - to) * Math.exp(-rate * dt)
 
 export class GameRenderer {
@@ -126,21 +132,23 @@ export class GameRenderer {
       this.#handScene.add(this.#weapon.root)
     }
     const weapon = this.#weapon!
-    weapon.setAmmo(self.ammo)
+    const reload = reloadProgress(self, def)
+    weapon.update(self.ammo, reload)
     this.#kick = damp(this.#kick, 0, 14, dt)
     this.#raise = damp(this.#raise, 1, 9, dt)
     const speed = self.onGround ? Math.hypot(self.vel.x, self.vel.z) : 0
     this.#bob += speed * dt * 1.7
     const sway = Math.min(1, speed / 5) * 0.012
-    // Reloading dips the weapon out of the way and back.
-    const dip = self.reload > 0 ? Math.sin((self.reload / def.reload) * Math.PI) : 0
+    // The launcher turns to face you and is fed by hand. Anything else dips out of the way and back.
+    const turn = def.splash && reload !== null ? reloadTurn(reload) : 0
+    const dip = !def.splash && reload !== null ? Math.sin(reload * Math.PI) : 0
     const heavy = def.splash ? 2.2 : 1
     const { position, rotation } = weapon.root
-    position.copy(HAND[def.id]!)
+    position.lerpVectors(HAND[def.id]!, FEEDING, turn)
     position.x += Math.sin(this.#bob) * sway
     position.y += Math.abs(Math.cos(this.#bob)) * sway - (1 - this.#raise) * 0.4 - dip * 0.16
     position.z += this.#kick * 0.045 * heavy
-    rotation.set(this.#kick * 0.13 * heavy - dip * 0.9, 0.09, dip * 0.5)
+    rotation.set(this.#kick * 0.13 * heavy - dip * 0.9, 0.09 + turn * FEEDING_TURN, dip * 0.5)
   }
 
   #updateChefs(others: PlayerState[], rules: Rules, dt: number): void {
@@ -159,7 +167,8 @@ export class GameRenderer {
       chef.root.visible = p.alive
       chef.root.position.copy(p.pos as THREE.Vector3)
       chef.root.rotation.y = p.yaw
-      chef.hold(weaponOf(p, rules).id, p.ammo)
+      const def = weaponOf(p, rules)
+      chef.hold(def.id, p.ammo, reloadProgress(p, def))
       chef.pose({ pitch: p.pitch, crouched: p.crouched, speed: Math.hypot(p.vel.x, p.vel.z), onGround: p.onGround }, dt)
     }
     for (const [id, { chef }] of this.#chefs) {

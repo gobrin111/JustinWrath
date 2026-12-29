@@ -6,8 +6,8 @@
   import { lookDir, vec } from '/src/sim/vec.ts'
   const g = new GameRenderer(document.getElementById('c')); g.resize(innerWidth, innerHeight)
   const mk = (id, x, z, yaw, tier, y = 0, extra = {}) => { const p = { ...createPlayer(id), alive: true, onGround: true, health: 100, pos: vec(x, y, z), yaw }; equipTier(p, tier, rules); return Object.assign(p, { cooldown: 0 }, extra) }
-  window.shoot = (x, z, yaw, tier, others = [], y = 0, shots = [], boom = null) => {
-    const self = mk(1, x, z, yaw, tier, y)
+  window.shoot = (x, z, yaw, tier, others = [], y = 0, shots = [], boom = null, extra = {}) => {
+    const self = mk(1, x, z, yaw, tier, y, extra)
     if (boom) g.onEvent({ type: 'impact', shooter: 1, weapon: rules.ladder[1], pos: vec(...boom), dir: vec(0, 0, -1), target: null })
     const projectiles = shots.map(([w, sx, sy, sz, a], i) => ({ weapon: rules.ladder[w], shooter: 9, seq: i, pos: vec(sx, sy, sz), dir: lookDir(a, 0), travelled: 12 + i }))
     const view = { self, others: others.map((o) => mk(...o)), projectiles, phase: 'playing', secondsLeft: 100 }

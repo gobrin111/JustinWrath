@@ -8,7 +8,7 @@
   const sun = new THREE.DirectionalLight(0xfff0d8, 1.7); sun.position.set(-3, 5, -4)
   s.add(new THREE.HemisphereLight(0xfff6e8, 0x9a7a62, 2.1), sun)
   const at = (o, x, y, z, ry, k = 1) => { o.position.set(x, y, z); o.rotation.y = ry; o.scale.setScalar(k); s.add(o) }
-  const w = (id, n) => { const m = createWeapon(id); m.setAmmo(n); return m.root }
+  const w = (id, n) => { const m = createWeapon(id); m.update(n, null); return m.root }
   at(w('maki-pistol', 8), -1.75, 1.25, 0, 1.1, 2); at(w('maki-pistol', 3), -0.6, 1.25, 0, 1.1, 2)
   at(w('ebi-launcher', 1), 1.2, 1.2, 0, 0.9, 1.1)
   at(new THREE.Mesh(projectileGeometry['maki-pistol'], material), -2.1, 0.2, 0, 0.6, 2.5)

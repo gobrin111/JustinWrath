@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>Launcher viewer</title><style>body{margin:0}</style>
+<script type="module">
+  import * as THREE from 'three'
+  import { createWeapon } from '/src/render/models.ts'
+  const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+  r.setSize(1400, 800); document.body.append(r.domElement); r.setClearColor(0xcbbfae)
+  const s = new THREE.Scene(), c = new THREE.PerspectiveCamera(30, 1400 / 800, 0.1, 50)
+  const sun = new THREE.DirectionalLight(0xfff0d8, 1.7); sun.position.set(-3, 5, -4)
+  s.add(new THREE.HemisphereLight(0xfff6e8, 0x9a7a62, 2.1), sun)
+  const put = (x, y, ry, rx, ammo, reload) => { const m = createWeapon('ebi-launcher'); m.update(ammo, reload); m.root.position.set(x, y, 0); m.root.rotation.set(rx, ry, 0, 'YXZ'); s.add(m.root) }
+  put(1, 0.55, 0.15, 0, 0, null); put(-0.1, 0.55, 0.5, 0, 1, null); put(-1.2, 0.55, 1.4, 0, 1, null)
+  put(1, -0.65, 0.8, 0, 0, 0.3); put(-0.1, -0.65, 2.6, 0.5, 1, null); put(-1.2, -0.65, 0.5, 0, 0, 0.62)
+  c.position.set(0, 0.3, -5); c.lookAt(0, 0, 0)
+  r.render(s, c); window.ready = true
+</script>

@@ -1,11 +1,11 @@
 import * as THREE from 'three'
 import { Builder } from './build.ts'
+import { buildLauncher } from './launcher.ts'
 
 const NORI = 0x1c2f22
 const RICE = 0xfbf8ee
 const SALMON = 0xf0895f
 const BAMBOO = 0xd2b06a
-const BAMBOO_DARK = 0xa9853f
 const LACQUER = 0x9e2323
 const INK = 0x221d1c
 const BRASS = 0xc99a3b
@@ -61,9 +61,8 @@ export const projectileGeometry: Record<string, THREE.BufferGeometry> = {
 /** Weapons point down -Z with the grip at the origin. */
 export interface WeaponModel {
   root: THREE.Group
-  /** Where projectiles leave from. */
-  muzzle: THREE.Vector3
-  setAmmo(ammo: number): void
+  /** `reload` runs 0-1 while reloading and is null otherwise. */
+  update(ammo: number, reload: number | null): void
 }
 
 const pistolGeometry = new Builder()
@@ -104,69 +103,16 @@ function makiPistol(): WeaponModel {
     return s
   })
   return {
-    root, muzzle: new THREE.Vector3(0, 0.092, -0.32),
-    setAmmo: (ammo) => slices.forEach((s, i) => { s.visible = i < ammo }),
+    root,
+    update: (ammo) => slices.forEach((s, i) => { s.visible = i < ammo }),
   }
 }
 
-function launcherGeometry(): THREE.BufferGeometry {
-  const b = new Builder()
-  const y = 0.13
-  // Tube: a rolling mat of bamboo slats
-  for (let i = 0; i < 18; i++) {
-    const a = (i / 18) * Math.PI * 2
-    b.rod(0.0205, 0.0205, 0.86, i % 2 ? BAMBOO : 0xc6a25a, { x: Math.cos(a) * 0.115, y: y + Math.sin(a) * 0.115, z: -0.1 }, 7)
-  }
-  const inner = new THREE.CylinderGeometry(0.108, 0.108, 0.87, 18, 1, true).rotateX(Math.PI / 2)
-  const flipped = inner.toNonIndexed()
-  const p = flipped.getAttribute('position')
-  // Reverse the winding so the inside of the tube is what gets drawn.
-  for (let i = 0; i < p.count; i += 3) {
-    const [x1, y1, z1, x2, y2, z2] = [p.getX(i), p.getY(i), p.getZ(i), p.getX(i + 1), p.getY(i + 1), p.getZ(i + 1)]
-    p.setXYZ(i, x2, y2, z2)
-    p.setXYZ(i + 1, x1, y1, z1)
-  }
-  flipped.computeVertexNormals()
-  b.add(flipped, 0x3a2f22, { y, z: -0.1 })
-  // String bindings and a nori band
-  for (const z of [-0.42, -0.28, 0.1, 0.24]) b.rod(0.139, 0.139, 0.014, LACQUER, { y, z }, 24)
-  b.rod(0.142, 0.142, 0.17, NORI, { y, z: -0.09 }, 24)
-  // Soup bowls at both ends
-  const bowl = (z: number, flip: boolean) => {
-    const g = new THREE.LatheGeometry(
-      [[0.118, 0], [0.15, 0.025], [0.178, 0.085], [0.186, 0.085], [0.16, 0.012], [0.128, -0.02]].map(([r, h]) => new THREE.Vector2(r, h)), 24,
-    )
-    g.rotateX(flip ? Math.PI / 2 : -Math.PI / 2)
-    g.computeVertexNormals()
-    b.add(g, LACQUER, { y, z })
-    b.add(new THREE.TorusGeometry(0.182, 0.007, 6, 28), BRASS, { y, z: z + (flip ? 0.085 : -0.085) })
-  }
-  bowl(-0.53, false)
-  bowl(0.33, true)
-  // Grips, trigger, chopstick sight
-  b.rounded(0.045, 0.15, 0.06, 0.012, INK, { y: -0.07, rx: 0.2 })
-  b.box(0.012, 0.035, 0.01, BRASS, { y: -0.02, z: -0.05, rx: -0.3 })
-  b.rounded(0.045, 0.13, 0.05, 0.012, BAMBOO_DARK, { y: -0.06, z: -0.32 })
-  b.rod(0.004, 0.007, 0.26, 0xb5482f, { x: -0.1, y: y + 0.17, z: -0.18 }, 8)
-  b.rod(0.004, 0.007, 0.26, 0xb5482f, { x: -0.12, y: y + 0.17, z: -0.18 }, 8)
-  b.box(0.05, 0.05, 0.02, INK, { x: -0.11, y: y + 0.15, z: -0.12 })
-  return b.build()
-}
-const launcherBody = launcherGeometry()
-const loadedEbi = ebiGeometry(1.05)
-
-function ebiLauncher(): WeaponModel {
-  const root = new THREE.Group()
-  root.add(mesh(launcherBody))
-  const ebi = mesh(loadedEbi)
-  ebi.position.set(0, 0.13, -0.42)
-  root.add(ebi)
-  return { root, muzzle: new THREE.Vector3(0, 0.13, -0.65), setAmmo: (ammo) => { ebi.visible = ammo > 0 } }
-}
+const loadedEbi = ebiGeometry(1)
 
 export function createWeapon(id: string): WeaponModel {
   if (id === 'maki-pistol') return makiPistol()
-  if (id === 'ebi-launcher') return ebiLauncher()
+  if (id === 'ebi-launcher') return buildLauncher(material, loadedEbi)
   throw new Error(`No model for weapon "${id}"`)
 }
 
@@ -242,16 +188,20 @@ export class Chef {
     this.pose({ pitch: 0, crouched: false, speed: 0, onGround: true }, 0)
   }
 
-  hold(weaponId: string, ammo: number): void {
+  hold(weaponId: string, ammo: number, reload: number | null = null): void {
     if (weaponId !== this.#weaponId) {
       if (this.#weapon) this.#arms.remove(this.#weapon.root)
       this.#weaponId = weaponId
       this.#weapon = createWeapon(weaponId)
-      if (weaponId === 'ebi-launcher') this.#weapon.root.position.set(0.24, 0.02, -0.3)
+      if (weaponId === 'ebi-launcher') {
+        // Smaller and lower than life, so it doesn't hide its owner's face.
+        this.#weapon.root.position.set(0.4, -0.12, -0.22)
+        this.#weapon.root.scale.setScalar(0.72)
+      }
       else this.#weapon.root.position.set(0.12, 0.04, -0.46)
       this.#arms.add(this.#weapon.root)
     }
-    this.#weapon!.setAmmo(ammo)
+    this.#weapon!.update(ammo, reload)
   }
 
   pose(p: { pitch: number; crouched: boolean; speed: number; onGround: boolean }, dt: number): void {

@@ -28,6 +28,9 @@ async function pictures(): Promise<void> {
   const models = await open('tests/e2e/models.html', 1400, 800)
   await models.waitForFunction('window.ready')
   await shot(models, 'models')
+  const launcher = await open('tests/e2e/launcher.html', 1400, 800)
+  await launcher.waitForFunction('window.ready')
+  await shot(launcher, 'launcher-model')
   const stage = await open('tests/e2e/stage.html')
   await stage.waitForFunction('window.ready')
   const scenes: [string, string][] = [
@@ -36,6 +39,9 @@ async function pictures(): Promise<void> {
     ['kitchen', `shoot(11.4, 3.9, -0.5, 0, [[5, 14.4, -3.6, 2.6, 1]])`],
     ['tatami', `shoot(-6.9, 13, 0.9, 0, [[6, -14, 9.6, -1.9, 0, 0.42]], 0.42)`],
     ['tables', `shoot(-15.2, -7, -1.2, 1, [[7, -9.6, -9, 1.6, 0]])`],
+    // The launcher being fed: 84 ticks in all, counting down.
+    ...[74, 62, 50, 38, 26, 12].map((left, i): [string, string] =>
+      [`reload-${i + 1}`, `shoot(5.5, 6.6, 0.75, 1, [[4, 3, 5.4, -2, 1, 0, { ammo: 0, reload: ${left} }]], 0, [], null, { ammo: 0, reload: ${left} })`]),
   ]
   for (const [name, script] of scenes) {
     const calls = await stage.evaluate(script)
@@ -61,9 +67,12 @@ async function match(): Promise<void> {
   await host.keyboard.down('KeyW')
   await host.waitForTimeout(800)
   await host.keyboard.up('KeyW')
-  const used = () => host.locator('#ammo .used').count()
-  for (let i = 0; i < 3; i++) { await host.mouse.click(300, 200); await host.waitForTimeout(400) }
-  assert.equal(await used(), 3, 'three clicks use three pieces of maki')
+  // Software rendering is slow, so wait for each shot to show up. A lost click never would.
+  for (let shots = 1; shots <= 3; shots++) {
+    await host.mouse.click(300, 200)
+    await host.waitForFunction(`document.querySelectorAll('#ammo .used').length === ${shots}`, null, { timeout: 5000 })
+    await host.waitForTimeout(250)
+  }
   await host.keyboard.down('Tab')
   await host.waitForTimeout(300)
   await shot(host, 'match')
