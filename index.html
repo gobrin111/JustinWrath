@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JustinWrath</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/src/app/style.css">
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <main id="lobby">
+    <h1>JustinWrath</h1>
+    <p>Sushi kitchen gun game for 2-8 players</p>
+    <form id="lobby-form">
+      <label>Your name <input id="name" maxlength="20" autocomplete="off"></label>
+      <button id="host" type="button">Host a match</button>
+      <div class="join">
+        <label>Room code <input id="code" maxlength="6" autocomplete="off" spellcheck="false"></label>
+        <button id="join">Join</button>
+      </div>
+      <p id="status" role="status"></p>
+    </form>
+    <p class="keys">WASD move · Shift sprint · Space jump · C crouch · Click fire · R reload · Tab scores</p>
+  </main>
+
+  <div id="hud" hidden>
+    <div id="crosshair"></div>
+    <div id="hitmarker"></div>
+    <div id="hurt"></div>
+    <div id="top"><span id="clock"></span><span id="leader"></span></div>
+    <div id="feed"></div>
+    <div id="banner"></div>
+    <div id="vitals">
+      <div class="bar"><i id="health-trail"></i><i id="health-fill"></i></div>
+      <b id="health"></b>
+    </div>
+    <div id="weapon">
+      <div id="weapon-name"></div>
+      <div id="ammo"></div>
+      <div id="progress"></div>
+    </div>
+    <table id="scores" hidden></table>
+  </div>
+
+  <div id="pause" hidden>
+    <h2>Click to play</h2>
+    <p>Invite friends: <code id="link"></code> <button id="copy">Copy link</button></p>
+    <label>Mouse speed <input id="sensitivity" type="range" min="0.2" max="3" step="0.05"></label>
+    <button id="leave">Leave match</button>
+  </div>
+  <script type="module" src="/src/app/main.ts"></script>
+</body>
+</html>

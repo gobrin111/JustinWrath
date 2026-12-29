@@ -1,0 +1,7 @@
+node_modules
+dist
+tests/e2e/shots
+# Someone else's project, kept locally for reference only
+/old build
+# Personal photos: this repository is public
+/reference

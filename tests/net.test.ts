@@ -1,0 +1,186 @@
+import { expect, test } from 'vitest'
+import { type ClientEvent, ClientSession } from '../src/net/client.ts'
+import { createLoopback } from '../src/net/connection.ts'
+import { HostSession } from '../src/net/host.ts'
+import { decodeCommands, decodeSnapshot, encodeCommands } from '../src/net/protocol.ts'
+import { Button } from '../src/sim/player.ts'
+import { DEFAULT_RULES } from '../src/sim/rules.ts'
+import { distance, vec } from '../src/sim/vec.ts'
+import { box, seeded, testMap } from './fixtures.ts'
+
+/** Host and clients on a fake clock, over links with latency, jitter and loss. */
+class Lab {
+  now = 0
+  map = testMap([box(-8, 0, -8, -4, 0.4, -4), box(3, 0, 3, 5, 3, 9)])
+  host: HostSession
+  clients: ClientSession[] = []
+  #mail: { at: number; order: number; deliver: () => void }[] = []
+  #order = 0
+  #rand = seeded(42)
+  constructor(rules = DEFAULT_RULES) { this.host = new HostSession(this.map, rules) }
+
+  join(name: string, { latency = 0, jitter = 0, loss = 0 } = {}) {
+    let lastReliable = 0
+    const [mine, theirs] = createLoopback((deliver, reliable) => {
+      if (!reliable && this.#rand() < loss) return
+      let at = this.now + latency + this.#rand() * jitter
+      if (reliable) at = lastReliable = Math.max(at, lastReliable)
+      this.#mail.push({ at, order: this.#order++, deliver })
+    })
+    this.host.accept(theirs)
+    const client = new ClientSession(mine, name, () => this.map)
+    const events: ClientEvent[] = []
+    client.on((e) => events.push(e))
+    this.clients.push(client)
+    return { client, events, conn: mine }
+  }
+
+  async run(ms: number, each?: () => void) {
+    for (const end = this.now + ms; this.now < end; this.now += 4) {
+      this.#mail.sort((a, b) => a.at - b.at || a.order - b.order)
+      while (this.#mail[0] && this.#mail[0].at <= this.now) this.#mail.shift()!.deliver()
+      this.host.update(this.now)
+      for (const c of this.clients) c.update(this.now)
+      each?.()
+      await Promise.resolve()
+    }
+  }
+}
+
+test('prediction matches the host exactly when nothing is lost', async () => {
+  const lab = new Lab()
+  const { client } = lab.join('A', { latency: 60 })
+  await lab.run(1500)
+  const rand = seeded(9)
+  let last = client.view(lab.now).self!.pos
+  let worst = 0
+  let i = 0
+  await lab.run(8000, () => {
+    if (i++ % 60 === 0) client.input = { buttons: Math.floor(rand() * 128), yaw: rand() * 6, pitch: 0 }
+    const pos = client.view(lab.now).self!.pos
+    worst = Math.max(worst, distance(pos, last))
+    last = pos
+  })
+  client.input = { buttons: 0, yaw: 0, pitch: 0 }
+  // Long enough to land from a jump and slide to a stop: until then the client is rightly ahead.
+  await lab.run(3000)
+  expect(client.view(lab.now).self!.pos).toEqual(lab.host.game.player(client.id!)!.pos)
+  // No visible jumps: at most about two ticks of motion between 4 ms frames.
+  expect(worst).toBeLessThan(0.45)
+})
+
+test('eight players on poor links stay in sync', async () => {
+  const lab = new Lab()
+  const all = Array.from({ length: 8 }, (_, i) => lab.join(`P${i}`, i ? { latency: 20 * i, jitter: 20, loss: 0.1 } : {}))
+  await lab.run(2000)
+  const rand = seeded(3)
+  let i = 0
+  await lab.run(5000, () => {
+    if (i++ % 50 === 0) for (const { client } of all) client.input = { buttons: Math.floor(rand() * 16), yaw: rand() * 6, pitch: 0 }
+  })
+  for (const { client } of all) client.input = { buttons: 0, yaw: 0, pitch: 0 }
+  await lab.run(1500)
+  for (const { client } of all) {
+    const view = client.view(lab.now)
+    expect(view.others).toHaveLength(7)
+    expect(client.scores).toHaveLength(8)
+    for (const p of [view.self!, ...view.others]) {
+      expect(distance(p.pos, lab.host.game.player(p.id)!.pos)).toBeLessThan(0.02)
+    }
+  }
+}, 20_000)
+
+test('a laggy player can hit a moving target they are aiming at', async () => {
+  const lab = new Lab()
+  const target = lab.join('Target')
+  const shooter = lab.join('Shooter', { latency: 75, jitter: 10, loss: 0.05 })
+  await lab.run(3000)
+  const t = lab.host.game.player(target.client.id!)!
+  const s = lab.host.game.player(shooter.client.id!)!
+  s.pos = vec(0, 0.001, 12)
+  t.pos = vec(-6, 0.001, 0)
+  target.client.input = { buttons: Button.Right, yaw: 0, pitch: 0 }
+  await lab.run(500)
+  let frame = 0
+  await lab.run(1200, () => {
+    const view = shooter.client.view(lab.now)
+    const enemy = view.others[0]!
+    const me = view.self!.pos
+    // Lead the target by the flight time, judging only by what is on the shooter's screen.
+    const flight = distance(me, enemy.pos) / DEFAULT_RULES.ladder[0]!.speed
+    const x = enemy.pos.x + enemy.vel.x * flight
+    const buttons = lab.now < 4700 && frame++ % 100 < 50 ? Button.Fire : 0
+    shooter.client.input = { buttons, yaw: Math.atan2(me.x - x, me.z - enemy.pos.z), pitch: -0.05 }
+  })
+  await lab.run(800)
+  const shots = shooter.events.filter((e) => e.type === 'shot' && e.local).length
+  const landed = (events: ClientEvent[]) => events.filter((e) => e.type === 'impact' && e.target === target.client.id).length
+  expect(shots).toBeGreaterThanOrEqual(3)
+  expect(landed(shooter.events)).toBe(shots)
+  // The victim's screen shows the same shots landing.
+  expect(landed(target.events)).toBe(shots)
+})
+
+test('every shot is seen exactly once by everyone, even with heavy packet loss', async () => {
+  const lab = new Lab()
+  const a = lab.join('A')
+  const b = lab.join('B', { latency: 40, jitter: 30, loss: 0.2 })
+  await lab.run(3000)
+  lab.host.game.player(a.client.id!)!.pos = vec(0, 0.001, 20)
+  lab.host.game.player(b.client.id!)!.pos = vec(-15, 0.001, -15)
+  let i = 0
+  await lab.run(6000, () => { a.client.input = { buttons: i++ % 60 < 30 ? Button.Fire : 0, yaw: 2, pitch: 0.1 } })
+  a.client.input = { buttons: 0, yaw: 0, pitch: 0 }
+  await lab.run(3000)
+  const count = (events: ClientEvent[], type: 'shot' | 'impact') => events.filter((e) => e.type === type).length
+  const fired = count(a.events, 'shot')
+  expect(fired).toBeGreaterThan(12)
+  expect(count(b.events, 'shot')).toBe(fired)
+  expect(count(a.events, 'impact')).toBe(fired)
+  expect(count(b.events, 'impact')).toBe(fired)
+  expect(b.client.view(lab.now).projectiles).toHaveLength(0)
+})
+
+test('full rooms, version mismatches and silent players are turned away', async () => {
+  const lab = new Lab({ ...DEFAULT_RULES, maxPlayers: 2 })
+  lab.join('A')
+  const b = lab.join('B')
+  await lab.run(100)
+  const c = lab.join('C')
+  await lab.run(100)
+  expect(c.events).toContainEqual({ type: 'end', reason: 'full' })
+
+  b.client.leave()
+  await lab.run(100)
+  expect(lab.host.game.players).toHaveLength(1)
+
+  const d = lab.join('D')
+  await lab.run(100)
+  expect(lab.host.game.players).toHaveLength(2)
+  lab.clients.splice(lab.clients.indexOf(d.client), 1)
+  await lab.run(11_000)
+  expect(lab.host.game.players).toHaveLength(1)
+})
+
+test('losing the host ends the match', async () => {
+  const lab = new Lab()
+  const a = lab.join('A')
+  await lab.run(200)
+  lab.host.close()
+  await lab.run(100)
+  expect(a.events).toContainEqual({ type: 'end', reason: 'closed' })
+})
+
+test('malformed data from peers is ignored', async () => {
+  const lab = new Lab()
+  const { conn, client } = lab.join('A')
+  await lab.run(200)
+  for (const junk of [null, 7, 'x', {}, { type: 'hello' }, { type: 'ready' }, []]) conn.sendReliable(junk)
+  for (const size of [0, 1, 5, 23, 400]) conn.sendUnreliable(new Uint8Array(size).fill(255).buffer)
+  await lab.run(200)
+  expect(lab.host.game.players).toHaveLength(1)
+  expect(client.view(lab.now).self!.alive).toBe(true)
+  const nan = encodeCommands([{ seq: 1, buttons: 0, yaw: NaN, pitch: 0, viewTick: 0 }])
+  expect(decodeCommands(nan)).toBeNull()
+  expect(decodeSnapshot(new ArrayBuffer(3), DEFAULT_RULES)).toBeNull()
+})

@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>Model viewer</title><style>body{margin:0;background:#cbbfae}</style>
+<script type="module">
+  import * as THREE from 'three'
+  import { Chef, createWeapon, material, projectileGeometry } from '/src/render/models.ts'
+  const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+  r.setSize(1400, 800); document.body.append(r.domElement); r.setClearColor(0xcbbfae)
+  const s = new THREE.Scene(), c = new THREE.PerspectiveCamera(30, 1400 / 800, 0.1, 50)
+  const sun = new THREE.DirectionalLight(0xfff0d8, 1.7); sun.position.set(-3, 5, -4)
+  s.add(new THREE.HemisphereLight(0xfff6e8, 0x9a7a62, 2.1), sun)
+  const at = (o, x, y, z, ry, k = 1) => { o.position.set(x, y, z); o.rotation.y = ry; o.scale.setScalar(k); s.add(o) }
+  const w = (id, n) => { const m = createWeapon(id); m.setAmmo(n); return m.root }
+  at(w('maki-pistol', 8), -1.75, 1.25, 0, 1.1, 2); at(w('maki-pistol', 3), -0.6, 1.25, 0, 1.1, 2)
+  at(w('ebi-launcher', 1), 1.2, 1.2, 0, 0.9, 1.1)
+  at(new THREE.Mesh(projectileGeometry['maki-pistol'], material), -2.1, 0.2, 0, 0.6, 2.5)
+  at(new THREE.Mesh(projectileGeometry['ebi-launcher'], material), -1.25, 0.2, 0, 0.9, 1.2)
+  const chef = (x, ry, color, id, crouched, speed) => { const k = new Chef(color); k.hold(id, 8); k.pose({ pitch: 0, crouched, speed, onGround: true }, 0.1); at(k.root, x, -0.9, 0, ry, 0.9) }
+  chef(-0.3, 0.5, 0xe35252, 'maki-pistol', false, 0); chef(0.6, -0.6, 0x3f8fd9, 'ebi-launcher', false, 5)
+  chef(1.4, 0.3, 0x4fae5b, 'maki-pistol', true, 0); chef(2.2, 2.6, 0xe6a532, 'maki-pistol', false, 0)
+  c.position.set(0, 0.7, -5.4); c.lookAt(0, 0.45, 0); s.scale.x = 1
+  r.render(s, c); window.ready = true
+</script>

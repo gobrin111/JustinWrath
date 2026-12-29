@@ -1,0 +1,202 @@
+import * as THREE from 'three'
+import type { ClientEvent, View } from '../net/client.ts'
+import type { VisibleProjectile } from '../net/flights.ts'
+import { type PlayerState, eyeOf, weaponOf } from '../sim/player.ts'
+import type { Rules } from '../sim/rules.ts'
+import { Effects } from './effects.ts'
+import { Chef, type WeaponModel, createWeapon, material, playerColor, projectileGeometry } from './models.ts'
+import { createRestaurant } from './restaurant.ts'
+
+const FOV = 80
+const MAX_PROJECTILES = 128
+const CRUMBS: Record<string, readonly number[]> = {
+  'maki-pistol': [0xfbf8ee, 0xfbf8ee, 0x1c2f22, 0xf0895f],
+  'ebi-launcher': [0xe8b04c, 0xd8942f, 0xfbf8ee, 0xe8623a],
+}
+const HAND: Record<string, THREE.Vector3> = {
+  'maki-pistol': new THREE.Vector3(0.29, -0.29, -0.66),
+  'ebi-launcher': new THREE.Vector3(0.3, -0.36, -0.56),
+}
+
+const damp = (from: number, to: number, rate: number, dt: number): number => to + (from - to) * Math.exp(-rate * dt)
+
+export class GameRenderer {
+  readonly renderer: THREE.WebGLRenderer
+  #scene = new THREE.Scene()
+  #camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 80)
+  /** The held weapon is drawn on top in its own scene, so it never pokes through walls. */
+  #handScene = new THREE.Scene()
+  #handCamera = new THREE.PerspectiveCamera(58, 1, 0.01, 5)
+  #effects = new Effects()
+  #chefs = new Map<number, { chef: Chef; life: number; ammo: number }>()
+  #shots = new Map<string, THREE.InstancedMesh>()
+  #weapon: WeaponModel | null = null
+  #weaponId = ''
+  #kick = 0
+  #raise = 0
+  #bob = 0
+  #eyeHeight = 1.65
+  #dummy = new THREE.Object3D()
+  #muzzle = new THREE.Vector3()
+  #trail = 0
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+    this.renderer.autoClear = false
+    this.renderer.shadowMap.enabled = true
+    this.#scene.background = new THREE.Color(0x201c1b)
+
+    const sun = new THREE.DirectionalLight(0xfff0d8, 1.7)
+    sun.position.set(6, 20, -9)
+    sun.castShadow = true
+    sun.shadow.mapSize.set(2048, 2048)
+    sun.shadow.normalBias = 0.05
+    Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 45 })
+    // The level never moves, so its shadows are drawn just once.
+    this.renderer.shadowMap.autoUpdate = false
+    this.renderer.shadowMap.needsUpdate = true
+    this.#scene.add(new THREE.HemisphereLight(0xfff6e8, 0x9a7a62, 2.1), sun, createRestaurant(), this.#effects.root)
+
+    const key = new THREE.DirectionalLight(0xfff0d8, 2)
+    key.position.set(-1, 3, 2)
+    this.#handScene.add(new THREE.HemisphereLight(0xfff6e8, 0x9a7a62, 2.1), key)
+
+    for (const [id, geometry] of Object.entries(projectileGeometry)) {
+      const shots = new THREE.InstancedMesh(geometry, material, MAX_PROJECTILES)
+      shots.frustumCulled = false
+      shots.count = 0
+      shots.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+      this.#shots.set(id, shots)
+      this.#scene.add(shots)
+    }
+  }
+
+  resize(width: number, height: number): void {
+    this.renderer.setSize(width, height, false)
+    for (const c of [this.#camera, this.#handCamera]) {
+      c.aspect = width / height
+      c.updateProjectionMatrix()
+    }
+  }
+
+  onEvent(e: ClientEvent): void {
+    if (e.type === 'shot' && e.local) this.#kick = 1
+    if (e.type !== 'impact') return
+    const colors = CRUMBS[e.weapon.id]!
+    if (e.weapon.splash) {
+      this.#effects.blast(e.pos, e.weapon.splash.radius)
+      this.#effects.emit(e.pos, 70, colors, { speed: 9, size: 0.09, life: 0.9 })
+    } else {
+      const back = { x: -e.dir.x * 1.5, y: 1 - e.dir.y * 1.5, z: -e.dir.z * 1.5 }
+      this.#effects.emit(e.pos, 14, colors, { speed: 2, size: 0.045, push: back })
+    }
+  }
+
+  /** `look` is the live mouse direction, so that turning never waits for a game tick. */
+  render(view: View, rules: Rules, look: { yaw: number; pitch: number }, dt: number): void {
+    const self = view.self
+    if (self) this.#placeCamera(self, look, dt)
+    this.#updateChefs(view.others, rules, dt)
+    this.#updateProjectiles(view.projectiles, self?.id ?? null, dt)
+    this.#effects.update(dt)
+    this.renderer.clear()
+    this.renderer.render(this.#scene, this.#camera)
+    if (self?.alive) {
+      this.#updateHand(self, rules, dt)
+      this.renderer.clearDepth()
+      this.renderer.render(this.#handScene, this.#handCamera)
+    }
+  }
+
+  #placeCamera(self: PlayerState, look: { yaw: number; pitch: number }, dt: number): void {
+    const height = self.alive ? eyeOf(self).y - self.pos.y : 0.35
+    this.#eyeHeight = damp(this.#eyeHeight, height, 16, dt)
+    this.#camera.position.set(self.pos.x, self.pos.y + this.#eyeHeight, self.pos.z)
+    this.#camera.rotation.set(look.pitch, look.yaw, self.alive ? 0 : 0.5, 'YXZ')
+  }
+
+  #updateHand(self: PlayerState, rules: Rules, dt: number): void {
+    const def = weaponOf(self, rules)
+    if (def.id !== this.#weaponId) {
+      if (this.#weapon) this.#handScene.remove(this.#weapon.root)
+      this.#weapon = createWeapon(def.id)
+      this.#weaponId = def.id
+      this.#raise = 0
+      this.#handScene.add(this.#weapon.root)
+    }
+    const weapon = this.#weapon!
+    weapon.setAmmo(self.ammo)
+    this.#kick = damp(this.#kick, 0, 14, dt)
+    this.#raise = damp(this.#raise, 1, 9, dt)
+    const speed = self.onGround ? Math.hypot(self.vel.x, self.vel.z) : 0
+    this.#bob += speed * dt * 1.7
+    const sway = Math.min(1, speed / 5) * 0.012
+    // Reloading dips the weapon out of the way and back.
+    const dip = self.reload > 0 ? Math.sin((self.reload / def.reload) * Math.PI) : 0
+    const heavy = def.splash ? 2.2 : 1
+    const { position, rotation } = weapon.root
+    position.copy(HAND[def.id]!)
+    position.x += Math.sin(this.#bob) * sway
+    position.y += Math.abs(Math.cos(this.#bob)) * sway - (1 - this.#raise) * 0.4 - dip * 0.16
+    position.z += this.#kick * 0.045 * heavy
+    rotation.set(this.#kick * 0.13 * heavy - dip * 0.9, 0.09, dip * 0.5)
+  }
+
+  #updateChefs(others: PlayerState[], rules: Rules, dt: number): void {
+    for (const p of others) {
+      let entry = this.#chefs.get(p.id)
+      if (!entry) {
+        entry = { chef: new Chef(playerColor(p.id)), life: p.life, ammo: p.ammo }
+        this.#chefs.set(p.id, entry)
+        this.#scene.add(entry.chef.root)
+      }
+      const { chef } = entry
+      if (chef.root.visible && !p.alive) {
+        const middle = { x: p.pos.x, y: p.pos.y + 0.9, z: p.pos.z }
+        this.#effects.emit(middle, 60, [0xfbf8ee, playerColor(p.id), 0xfbf8ee, 0x1c2f22], { speed: 5, size: 0.09, life: 1.1 })
+      }
+      chef.root.visible = p.alive
+      chef.root.position.copy(p.pos as THREE.Vector3)
+      chef.root.rotation.y = p.yaw
+      chef.hold(weaponOf(p, rules).id, p.ammo)
+      chef.pose({ pitch: p.pitch, crouched: p.crouched, speed: Math.hypot(p.vel.x, p.vel.z), onGround: p.onGround }, dt)
+    }
+    for (const [id, { chef }] of this.#chefs) {
+      if (others.some((p) => p.id === id)) continue
+      this.#scene.remove(chef.root)
+      chef.dispose()
+      this.#chefs.delete(id)
+    }
+  }
+
+  #updateProjectiles(projectiles: VisibleProjectile[], selfId: number | null, dt: number): void {
+    for (const m of this.#shots.values()) m.count = 0
+    this.#trail += dt
+    const puff = this.#trail > 0.025
+    if (puff) this.#trail = 0
+    const d = this.#dummy
+    for (const p of projectiles) {
+      const batch = this.#shots.get(p.weapon.id)
+      if (!batch || batch.count >= MAX_PROJECTILES) continue
+      // The real path starts at the eye. Draw it leaving the weapon and joining that path as it flies.
+      const own = p.shooter === selfId
+      this.#muzzle.set(own ? 0.17 : 0.2, own ? -0.13 : -0.25, 0)
+        .applyAxisAngle(d.up, Math.atan2(-p.dir.x, -p.dir.z))
+        .multiplyScalar(Math.max(0, 1 - p.travelled / 10))
+      d.position.copy(p.pos as THREE.Vector3)
+      d.lookAt(p.pos.x - p.dir.x, p.pos.y - p.dir.y, p.pos.z - p.dir.z)
+      d.position.add(this.#muzzle)
+      d.rotateZ(p.travelled * (p.weapon.splash ? 1.2 : 2.5))
+      d.scale.setScalar(Math.min(1, 0.35 + p.travelled / 4))
+      d.updateMatrix()
+      // Too close to your own eye, it would just fill the screen.
+      if (own && p.travelled < 0.7) continue
+      batch.setMatrixAt(batch.count++, d.matrix)
+      if (puff && p.weapon.splash) {
+        this.#effects.emit(d.position, 2, [0xfff3dc, 0xe8b04c], { speed: 0.5, size: 0.07, life: 0.5, gravity: -0.6 })
+      }
+    }
+    for (const m of this.#shots.values()) m.instanceMatrix.needsUpdate = true
+  }
+}
