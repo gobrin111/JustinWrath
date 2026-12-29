@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { ARMS, ARM_TURN, ARM_X, HEAD_TILT, HIP, NECK, squash } from '../sim/body.ts'
 import { Builder } from './build.ts'
 import { buildLauncher } from './launcher.ts'
 
@@ -173,13 +174,13 @@ export class Chef {
 
   constructor(color: number) {
     this.#tint = new THREE.MeshLambertMaterial({ color })
-    this.#legs[0].position.set(-0.13, 0.5, 0)
-    this.#legs[1].position.set(0.13, 0.5, 0)
+    this.#legs[0].position.set(-0.13, HIP, 0)
+    this.#legs[1].position.set(0.13, HIP, 0)
     this.#torso.add(new THREE.Mesh(jacketGeometry, this.#tint), mesh(trimGeometry))
     for (const side of [-1, 1]) {
       const arm = new THREE.Group()
-      arm.position.set(side * 0.33, 0, 0)
-      arm.rotation.y = side * 0.35
+      arm.position.set(side * ARM_X, 0, 0)
+      arm.rotation.y = side * ARM_TURN
       arm.add(new THREE.Mesh(sleeveGeometry, this.#tint), mesh(handGeometry))
       this.#arms.add(arm)
     }
@@ -205,20 +206,19 @@ export class Chef {
   }
 
   pose(p: { pitch: number; crouched: boolean; speed: number; onGround: boolean }, dt: number): void {
-    const legs = p.crouched ? 0.45 : 1
-    const torso = p.crouched ? 0.62 : 1
+    const { legs, torso } = squash(p.crouched)
     this.#stride += p.speed * dt * 2.6
     const swing = p.onGround ? Math.sin(this.#stride) * Math.min(1, p.speed / 5) * 0.7 : 0.5
     this.#legs.forEach((leg, i) => {
-      leg.position.y = 0.5 * legs
+      leg.position.y = HIP * legs
       leg.scale.y = legs
       leg.rotation.x = i ? -swing : swing
     })
-    this.#upper.position.y = 0.5 * legs + (p.onGround ? Math.abs(Math.cos(this.#stride)) * Math.min(1, p.speed / 5) * 0.03 : 0)
+    this.#upper.position.y = HIP * legs + (p.onGround ? Math.abs(Math.cos(this.#stride)) * Math.min(1, p.speed / 5) * 0.03 : 0)
     this.#torso.scale.y = torso
-    this.#head.position.y = 0.62 * torso
-    this.#head.rotation.x = p.pitch * 0.7
-    this.#arms.position.y = 0.46 * torso
+    this.#head.position.y = NECK * torso
+    this.#head.rotation.x = p.pitch * HEAD_TILT
+    this.#arms.position.y = ARMS * torso
     this.#arms.rotation.x = p.pitch
   }
 

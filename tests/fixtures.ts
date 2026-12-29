@@ -1,4 +1,4 @@
-import { type Box, BoxWorld } from '../src/sim/collision.ts'
+import { type Box, SolidWorld } from '../src/sim/collision.ts'
 import type { GameMap } from '../src/sim/map.ts'
 import { vec } from '../src/sim/vec.ts'
 
@@ -9,7 +9,7 @@ export const box = (x0: number, y0: number, z0: number, x1: number, y1: number, 
 export function testMap(extra: Box[] = [], spawns = [[-20, -20], [20, -20], [-20, 20], [20, 20], [0, 0]]): GameMap {
   return {
     id: 'test',
-    collision: new BoxWorld([box(-30, -1, -30, 30, 0, 30), ...extra]),
+    collision: new SolidWorld([box(-30, -1, -30, 30, 0, 30), ...extra]),
     spawns: spawns.map(([x, z]) => ({ pos: vec(x, 0.01, z), yaw: 0 })),
     killY: -10,
   }

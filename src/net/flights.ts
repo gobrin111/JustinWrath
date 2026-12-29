@@ -41,10 +41,11 @@ export class FlightTracker {
   fireLocal(
     world: CollisionWorld, weapon: WeaponDef, shooter: number, seq: number,
     origin: Vec3, yaw: number, pitch: number, at: number,
-  ): void {
+  ): Flight {
     const f = launch(world, weapon, shooter, seq, origin, yaw, pitch, at)
     this.#flights.push({ ...f, local: true, reveal: at, announced: true, target: null })
     this.#emit({ type: 'shot', shooter, weapon, local: true, origin })
+    return f
   }
 
   receive(world: CollisionWorld, rules: Rules, snap: Snapshot, handled: number, self: number): void {

@@ -5,6 +5,8 @@ import { type Vec3, add, addScaled, dot, fround, scale, vec } from './vec.ts'
 export const Button = {
   Forward: 1, Back: 2, Left: 4, Right: 8, Jump: 16,
   Crouch: 32, Sprint: 64, Fire: 128, Reload: 256,
+  /** With free weapon choice: the first weapon on the ladder. Each later weapon is the next bit up. */
+  Weapon1: 512, Weapon2: 1024,
 } as const
 
 /** One tick of player input. */
@@ -32,6 +34,8 @@ export interface PlayerState {
   health: number
   tier: number
   ammo: number
+  /** Ammo left in each weapon that was put away, by ladder position. Missing means full. */
+  stowed: number[]
   cooldown: number
   reload: number
   protection: number
@@ -61,7 +65,7 @@ export const weaponOf = (p: { tier: number }, rules: Rules): WeaponDef =>
 export function createPlayer(id: number): PlayerState {
   return {
     id, pos: vec(), vel: vec(), yaw: 0, pitch: 0, alive: false, onGround: false, crouched: false,
-    jumpHeld: false, triggerHeld: false, health: 0, tier: 0, ammo: 0, cooldown: 0,
+    jumpHeld: false, triggerHeld: false, health: 0, tier: 0, ammo: 0, stowed: [], cooldown: 0,
     reload: 0, protection: 0, life: 0,
   }
 }
@@ -69,6 +73,19 @@ export function createPlayer(id: number): PlayerState {
 export function equipTier(p: PlayerState, tier: number, rules: Rules): void {
   p.tier = Math.max(0, Math.min(tier, rules.ladder.length - 1))
   p.ammo = weaponOf(p, rules).magazine
+  p.stowed = []
+  p.reload = 0
+  p.cooldown = rules.equipDelay
+}
+
+/** Swap to the weapon being asked for. Ammo is remembered, so swapping never replaces a reload. */
+function pickWeapon(p: PlayerState, buttons: number, rules: Rules): void {
+  if (!rules.freeWeapons) return
+  const wanted = rules.ladder.findIndex((_, i) => (buttons & (Button.Weapon1 << i)) !== 0)
+  if (wanted === -1 || wanted === p.tier) return
+  p.stowed[p.tier] = p.ammo
+  p.tier = wanted
+  p.ammo = p.stowed[wanted] ?? weaponOf(p, rules).magazine
   p.reload = 0
   p.cooldown = rules.equipDelay
 }
@@ -81,7 +98,10 @@ export function equipTier(p: PlayerState, tier: number, rules: Rules): void {
 export function stepPlayer(p: PlayerState, cmd: Command, ctx: StepContext): WeaponDef | null {
   p.yaw = cmd.yaw
   p.pitch = cmd.pitch
-  if (!p.alive || ctx.frozen) return null
+  if (ctx.frozen) return null
+  // Also while dead, to choose what to come back with.
+  pickWeapon(p, cmd.buttons, ctx.rules)
+  if (!p.alive) return null
   move(p, cmd.buttons, ctx)
   const fired = stepWeapons(p, cmd.buttons, ctx.rules)
   if (p.protection > 0) p.protection--

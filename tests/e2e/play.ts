@@ -50,17 +50,39 @@ async function pictures(): Promise<void> {
   }
 }
 
+async function mallPictures(): Promise<void> {
+  const stage = await open('tests/e2e/stage.html?map=mall')
+  await stage.waitForFunction('window.ready')
+  const up = 4.2
+  const scenes: [string, string][] = [
+    ['mall-overview', `shoot(-1.5, 9, -0.12, 0, [[2, 4.5, 5.6, 2.6, 0], [3, -7.8, 2, 2.4, 1, 2.1], [4, 7.6, -8.2, 3, 0, ${up}]], ${up}, [], null, {}, -0.32)`],
+    ['mall-ground', `shoot(10.5, 6.8, 0.75, 0, [[5, 6.6, 1.6, -2, 1]], 0, [], null, {}, 0.12)`],
+    ['mall-stairs', `shoot(-5.2, -6.4, 2.75, 0, [[6, -7.9, 1.9, 0.4, 0, 2.1]])`],
+    ['mall-escalator', `shoot(-4.6, -10.6, -1.5, 0, [[7, 2.2, -9.8, 1.5, 0, 2.31]], 0, [], null, {}, 0.15)`],
+    ['mall-upper', `shoot(15.8, 9, 0.3, 0, [[2, 14, -1, 3.4, 0, ${up}]], ${up})`],
+  ]
+  for (const [name, script] of scenes) {
+    await stage.evaluate(script)
+    await shot(stage, name)
+    console.log(name, await stage.evaluate('triangles()'), 'triangles')
+  }
+}
+
 async function match(): Promise<void> {
   const host = await open('', 640, 360)
   await host.fill('#name', 'Justin')
   await shot(host, 'menu')
   await host.click('#host')
-  await host.waitForSelector('#pause:not([hidden])', { timeout: 40_000 })
+  await host.waitForSelector('#pause:not([hidden])', { timeout: 40_000 }).catch(async (e) => {
+    throw new Error(`Hosting failed, menu says: ${await host.textContent('#status')}`, { cause: e })
+  })
   const link = await host.textContent('#link')
   const guest = await open(new URL(link!).hash, 640, 360)
   await guest.fill('#name', 'Guest')
   await guest.click('#join')
-  await guest.waitForSelector('#pause:not([hidden])', { timeout: 40_000 })
+  await guest.waitForSelector('#pause:not([hidden])', { timeout: 40_000 }).catch(async (e) => {
+    throw new Error(`Joining failed, menu says: ${await guest.textContent('#status')}`, { cause: e })
+  })
   await Promise.all([host, guest].map((p) => p.click('#pause h2')))
   await host.waitForFunction(`document.querySelector('#clock').textContent !== ''`, null, { timeout: 20_000 })
   await host.waitForFunction('document.pointerLockElement !== null')
@@ -73,6 +95,14 @@ async function match(): Promise<void> {
     await host.waitForFunction(`document.querySelectorAll('#ammo .used').length === ${shots}`, null, { timeout: 5000 })
     await host.waitForTimeout(250)
   }
+  const holding = (name: string) =>
+    host.waitForFunction(`document.querySelector('#weapon-name').textContent === '${name}'`, null, { timeout: 5000 })
+  await host.keyboard.press('Digit2')
+  await holding('Ebi Launcher')
+  await shot(host, 'launcher-picked')
+  await host.keyboard.press('Digit1')
+  await holding('Maki Pistol')
+  assert.equal(await host.locator('#ammo .used').count(), 3, 'swapping must not reload')
   await host.keyboard.down('Tab')
   await host.waitForTimeout(300)
   await shot(host, 'match')
@@ -83,7 +113,15 @@ async function match(): Promise<void> {
 }
 
 try {
-  await Promise.all([pictures(), match()])
+  // Optionally just one part: node play.ts <folder> match
+  const parts = { pictures, mallPictures, match }
+  const only = process.argv[3] as keyof typeof parts | undefined
+  if (only) await parts[only]()
+  else {
+    // The match comes last: software rendering several scenes at once starves its connection.
+    await Promise.all([pictures(), mallPictures()])
+    await match()
+  }
   assert.deepEqual(errors, [])
   console.log('PASS')
 } finally {

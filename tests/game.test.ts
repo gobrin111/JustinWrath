@@ -6,7 +6,7 @@ import { launch } from '../src/sim/projectiles.ts'
 import { spawnDanger } from '../src/sim/spawning.ts'
 import { vec } from '../src/sim/vec.ts'
 import { RESTAURANT } from '../src/map/restaurant.ts'
-import { BoxWorld } from '../src/sim/collision.ts'
+import { SolidWorld } from '../src/sim/collision.ts'
 import { box, seeded, testMap } from './fixtures.ts'
 
 const LAST = DEFAULT_RULES.ladder.length - 1
@@ -147,6 +147,39 @@ test('blowing yourself up costs a weapon', () => {
   expect(a.tier).toBe(0)
 })
 
+/** Highest point reached, and health lost, by firing straight down. */
+function rocketJump({ jump = true, crouch = false, pitch = -1.55 } = {}) {
+  const { a, run } = duel({}, 25)
+  equipTier(a, 1, { ...DEFAULT_RULES, equipDelay: 0 })
+  const start = { ...a.pos }
+  let peak = 0
+  const held = crouch ? Button.Crouch : 0
+  run(1, Button.Fire | held | (jump ? Button.Jump : 0), undefined, pitch)
+  for (let i = 0; i < 100; i++) {
+    run(1, held, undefined, pitch)
+    peak = Math.max(peak, a.pos.y)
+  }
+  return { peak, lost: 100 - a.health, travelled: start.z - a.pos.z }
+}
+
+test('rocket jumps go far higher than a normal jump, for a small cost', () => {
+  const normal = DEFAULT_RULES.move.jump ** 2 / (2 * DEFAULT_RULES.move.gravity)
+  const jumped = rocketJump()
+  const standing = rocketJump({ jump: false })
+  const crouched = rocketJump({ crouch: true })
+  console.log({ normal, jumped, standing, crouched, slanted: rocketJump({ pitch: -2 }) })
+  expect(jumped.peak).toBeGreaterThan(normal * 4)
+  expect(crouched.peak).toBeGreaterThan(jumped.peak)
+  expect(standing.peak).toBeLessThan(jumped.peak / 2)
+  expect(jumped.lost).toBeGreaterThan(5)
+  expect(jumped.lost).toBeLessThan(25)
+})
+
+test('firing at the floor behind you throws you forward', () => {
+  // Beyond straight down is behind
+  expect(rocketJump({ pitch: -2 }).travelled).toBeGreaterThan(4)
+})
+
 test('a near miss with the launcher still hurts', () => {
   const { a, b, run } = duel({}, 8)
   equipTier(a, 1, { ...DEFAULT_RULES, equipDelay: 0 })
@@ -223,7 +256,7 @@ test('spots hidden from enemies are safer than exposed ones', () => {
 
 test('hundreds of projectiles cost a small part of a tick', () => {
   const rules = { ...DEFAULT_RULES, ladder: [{ ...DEFAULT_RULES.ladder[0]!, damage: 0, range: 5000, speed: 1 }] }
-  const game = new Game({ ...RESTAURANT, collision: new BoxWorld([box(-90, -1, -90, 90, 0, 90)]) }, rules, seeded(3))
+  const game = new Game({ ...RESTAURANT, collision: new SolidWorld([box(-90, -1, -90, 90, 0, 90)]) }, rules, seeded(3))
   for (let i = 1; i <= 8; i++) game.addPlayer(i, `P${i}`)
   const rand = seeded(8)
   const flights = game.flights as ReturnType<typeof launch>[]
@@ -238,4 +271,50 @@ test('hundreds of projectiles cost a small part of a tick', () => {
   console.log(`${flights.length} projectiles, 8 players: ${perTick.toFixed(3)} ms per tick`)
   expect(flights.length).toBeGreaterThan(400)
   expect(perTick).toBeLessThan(4)
+})
+
+test('with free weapons, players swap at will, ammo is remembered and kills never change weapons', () => {
+  const { game, a, b, run } = duel({ freeWeapons: true })
+  run(1, Button.Fire)
+  expect(a.ammo).toBe(7)
+  run(1, Button.Weapon2)
+  expect([a.tier, a.ammo]).toEqual([1, 1])
+  // Fire the only rocket at the floor far away, then swap back and forth: it must still need reloading.
+  run(1, Button.Fire, undefined, 0.5)
+  run(1, Button.Weapon1)
+  expect([a.tier, a.ammo]).toEqual([0, 7])
+  run(1, Button.Weapon2)
+  expect(a.ammo).toBe(0)
+  expect(a.reload).toBeGreaterThan(0)
+  run(1, Button.Weapon1)
+  run(20)
+  b.health = 10
+  b.pos = vec(0, 0.001, -5)
+  a.pos = vec(0, 0.001, 0)
+  run(1, Button.Fire)
+  run(10)
+  expect(b.alive).toBe(false)
+  expect([a.tier, game.scores[0]!.kills, game.phase]).toEqual([0, 1, 'playing'])
+})
+
+test('with free weapons, a weapon picked while dead is kept on respawn, and most kills wins', () => {
+  const { game, a, b, run } = duel({ freeWeapons: true, timeLimit: 400 })
+  a.health = 0
+  a.alive = false
+  run(1, Button.Weapon2)
+  run(DEFAULT_RULES.respawnDelay + 1)
+  expect([a.alive, a.tier, a.ammo]).toEqual([true, 1, 1])
+  b.health = 1
+  b.protection = 0
+  a.pos = vec(0, 0.001, 0)
+  b.pos = vec(0, 0.001, -5)
+  run(1, Button.Fire)
+  run(400)
+  expect([game.phase, game.winner]).toEqual(['ended', 1])
+})
+
+test('number keys do nothing in the normal gun game', () => {
+  const { a, run } = duel()
+  run(1, Button.Weapon2)
+  expect(a.tier).toBe(0)
 })

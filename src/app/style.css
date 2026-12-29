@@ -6,7 +6,7 @@ h1 { font-size: 56px; margin: 0; letter-spacing: -1px; }
 button { font: inherit; font-weight: 600; padding: 10px 18px; border: 0; border-radius: 8px; background: #c33737; color: #fff; cursor: pointer; }
 button:hover { background: #d94b4b; }
 button:disabled { opacity: .5; cursor: default; }
-input:not([type=range]) { font: inherit; width: 100%; padding: 10px; border: 1px solid #5a4f4b; border-radius: 8px; background: #171413; color: inherit; }
+input:not([type=range]), select { font: inherit; width: 100%; padding: 10px; border: 1px solid #5a4f4b; border-radius: 8px; background: #171413; color: inherit; }
 
 #lobby { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; text-align: center; background: #201c1b; }
 #lobby p { margin: 0; color: #c9bfb2; }
@@ -36,7 +36,7 @@ input:not([type=range]) { font: inherit; width: 100%; padding: 10px; border: 1px
 #ammo i { width: 22px; height: 22px; border-radius: 50%; border: 3px solid #1c2f22; background: radial-gradient(#f0895f 32%, #fbf8ee 36%); outline: 1px solid #fff5; }
 #ammo i.big { width: 58px; border-radius: 12px; border-color: #b8761f; background: #e8b04c; }
 #ammo i.used { opacity: .22; }
-#progress { font-size: 14px; }
+#progress { font-size: 14px; white-space: pre; }
 #scores { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); min-width: 460px; border-collapse: collapse; background: #171413e8; border-radius: 8px; }
 #scores th, #scores td { padding: 8px 16px; text-align: right; }
 #scores th:first-child, #scores td:first-child { text-align: left; }

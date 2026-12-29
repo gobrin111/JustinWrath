@@ -64,7 +64,7 @@ export const roomFromUrl = (): string | null => new URLSearchParams(location.has
 export { RoomError } from './net/webrtc.ts'
 export type { ClientEvent, ClientSession, EndReason, Input, View } from './net/client.ts'
 export type { FlightEvent, VisibleProjectile } from './net/flights.ts'
-export { type Box, BoxWorld, type CollisionWorld, type Hit } from './sim/collision.ts'
+export { type Box, type Prism, SolidWorld, type CollisionWorld, type Hit } from './sim/collision.ts'
 export type { Phase, Score } from './sim/game.ts'
 export type { GameMap, SpawnPoint } from './sim/map.ts'
 export { Button, type PlayerState, eyeOf, heightOf, weaponOf } from './sim/player.ts'

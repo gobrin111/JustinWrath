@@ -1,8 +1,9 @@
 import type { GameEvent, Phase, Score } from '../sim/game.ts'
+import { type SelfBlast, applySelfBlast, scheduleSelfBlast } from '../sim/blast.ts'
 import type { GameMap } from '../sim/map.ts'
 import { type Command, type PlayerState, eyeOf, stepPlayer } from '../sim/player.ts'
 import { type Rules, type WeaponDef, TICK_RATE, ticks } from '../sim/rules.ts'
-import { type Vec3, add, length, lerp, scale, sub, vec } from '../sim/vec.ts'
+import { type Vec3, add, angleBetween, length, lerp, scale, sub, vec } from '../sim/vec.ts'
 import { FixedStep } from './clock.ts'
 import type { Connection } from './connection.ts'
 import { type FlightEvent, FlightTracker, type VisibleProjectile } from './flights.ts'
@@ -65,6 +66,8 @@ export class ClientSession {
   #steppedAt = 0
   /** Leftover prediction error, blended away so corrections don't pop. */
   #correction: Vec3 = vec()
+  /** Our own rockets that the host has not confirmed going off yet. */
+  #blasts: SelfBlast[] = []
   #flights = new FlightTracker((event) => this.#emit(event))
 
   constructor(conn: Connection, name: string, loadMap: (id: string) => GameMap | Promise<GameMap>) {
@@ -125,14 +128,19 @@ export class ClientSession {
     const weapon = this.#predict(this.#self, cmd)
     if (weapon) {
       const { id, yaw, pitch } = this.#self
-      this.#flights.fireLocal(this.map!.collision, weapon, id, cmd.seq, eyeOf(this.#self), yaw, pitch, due * TICKS_PER_MS)
+      const flight = this.#flights.fireLocal(this.map!.collision, weapon, id, cmd.seq, eyeOf(this.#self), yaw, pitch, due * TICKS_PER_MS)
+      const blast = scheduleSelfBlast(flight, this.#self)
+      if (blast) this.#blasts.push(blast)
     }
   }
 
   #predict(p: PlayerState, cmd: Command): WeaponDef | null {
-    return stepPlayer(p, cmd, {
-      collision: this.map!.collision, rules: this.rules!, frozen: this.#snapshots.at(-1)?.phase === 'ended',
-    })
+    const { collision } = this.map!
+    const frozen = this.#snapshots.at(-1)?.phase === 'ended'
+    for (const b of this.#blasts) {
+      if (!frozen && b.dueSeq === cmd.seq && b.life === p.life) applySelfBlast(p, b.pos, b.weapon, collision)
+    }
+    return stepPlayer(p, cmd, { collision, rules: this.rules!, frozen })
   }
 
   #onSnapshot(data: ArrayBuffer): void {
@@ -154,6 +162,9 @@ export class ClientSession {
       this.rtt = this.rtt === 0 ? sample : this.rtt + (sample - this.rtt) * 0.1
     }
     this.#pending = this.#pending.filter((p) => p.cmd.seq > snap.ack)
+    // Drop blasts the host has already applied, and rockets that hit someone on the way.
+    this.#blasts = this.#blasts.filter((b) => b.dueSeq > snap.ack &&
+      !snap.impacts.some((i) => i.shooter === this.id && i.seq === b.seq))
     this.#reconcile(snap)
     // Snapshots repeat recent shots; those up to the previous snapshot have been handled already.
     this.#flights.receive(this.map.collision, this.rules, snap, latest?.tick ?? 0, this.id!)
@@ -192,7 +203,7 @@ export class ClientSession {
       if (!from || from.life !== p.life) return p
       return {
         ...p, pos: lerp(from.pos, p.pos, t),
-        yaw: from.yaw + turn(from.yaw, p.yaw) * t, pitch: from.pitch + (p.pitch - from.pitch) * t,
+        yaw: from.yaw + angleBetween(from.yaw, p.yaw) * t, pitch: from.pitch + (p.pitch - from.pitch) * t,
       }
     })
   }
@@ -238,9 +249,4 @@ export class ClientSession {
   }
 
   #emit(event: ClientEvent): void { for (const l of [...this.#listeners]) l(event) }
-}
-
-const turn = (from: number, to: number): number => {
-  const d = (to - from) % (Math.PI * 2)
-  return d > Math.PI ? d - Math.PI * 2 : d < -Math.PI ? d + Math.PI * 2 : d
 }

@@ -1,4 +1,4 @@
-import { type Box, BoxWorld } from '../sim/collision.ts'
+import { type Box, SolidWorld } from '../sim/collision.ts'
 import type { GameMap, SpawnPoint } from '../sim/map.ts'
 import { type Vec3, vec } from '../sim/vec.ts'
 
@@ -163,7 +163,7 @@ export const PLATES: readonly Vec3[] = plates
 
 export const RESTAURANT: GameMap = {
   id: 'restaurant',
-  collision: new BoxWorld(boxes.filter((b) => !b.decor)),
+  collision: new SolidWorld(boxes.filter((b) => !b.decor)),
   spawns: [
     spawn(-15, -13), spawn(-6.4, -13), spawn(1.6, -13), spawn(6.6, -13), spawn(15, -13),
     spawn(-15, -6), spawn(14.2, -6.6), spawn(11.4, -3), spawn(11.4, 3), spawn(-14.6, 0.8),

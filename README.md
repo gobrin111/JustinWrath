@@ -1,6 +1,8 @@
 # JustinWrath
 
-Peer-to-peer browser FPS: a free-for-all gun game for 2-8 players in a sushi restaurant.
+Peer-to-peer browser FPS: a free-for-all gun game for 2-8 players in a sushi restaurant or a mall.
+
+New here? Read [context.md](context.md) first.
 
 `npm install`, then `npm run dev` to play locally. `npm run build` writes a static site to `dist/`.
 
@@ -10,7 +12,7 @@ PeerJS's public broker is used only to introduce browsers to each other.
 - `src/sim`: the game itself (movement, weapons, spawning, rules). No networking or browser APIs.
 - `src/net`: host and client sessions, wire format, WebRTC.
 - `src/index.ts`: the API used by the frontend.
-- `src/map`: the restaurant. One list of boxes drives both collision and drawing.
+- `src/map`: the maps. Each is one list of solids that drives both collision and drawing.
 - `src/render`: three.js models, effects and scene. Models are built in code and merged to one mesh per moving part.
 - `src/app`: menu, controls, HUD and sound.
 
@@ -40,10 +42,13 @@ Every weapon fires real, dodgeable projectiles. They fly straight at a constant 
 - Wall impact is worked out once at launch. Per tick, only nearby players are tested, along the path flown that tick.
 - On arrival at the host, a shot first catches up with the shooter's delay, so aim follows what they saw.
 
+Rockets push their shooter, as in TF2: jump, fire at your feet, and crouch for extra height. The push is scheduled in the
+shooter's own commands, so it is predicted exactly and feels instant (`src/sim/blast.ts`).
+
 ## Changing things
 
 - **Weapons**: stats and order are in `DEFAULT_RULES.ladder` in `src/sim/rules.ts`; models in `src/render/models.ts`.
-- **Map**: `src/map/restaurant.ts`. Boxes only; ramps would need a new `CollisionWorld`.
+- **Maps**: `src/map`, drawn by the matching file in `src/render`. Solids are boxes and upright prisms; slopes are made of steps.
 
 ## Checks
 

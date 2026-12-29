@@ -1,32 +1,36 @@
-import { type Match, RoomError, createMatch, joinMatch, roomFromUrl } from '../index.ts'
-import { RESTAURANT } from '../map/restaurant.ts'
+import { DEFAULT_RULES, type Match, RoomError, createMatch, joinMatch, roomFromUrl } from '../index.ts'
+import { MAPS, mapById } from '../map/index.ts'
+import type { SpawnPoint } from '../sim/map.ts'
 import type { ClientEvent } from '../net/client.ts'
 import { GameRenderer } from '../render/renderer.ts'
+import { type Vec3, distance } from '../sim/vec.ts'
 import { Controls } from './controls.ts'
 import { END_TEXT, Hud, byId } from './hud.ts'
 import { Sound } from './sound.ts'
 
+/** For testing: everyone picks their weapon with the number keys. Set to false for the real gun game. */
+const FREE_WEAPONS = true
+
 const canvas = byId<HTMLCanvasElement>('game')
 const nameInput = byId<HTMLInputElement>('name')
 const codeInput = byId<HTMLInputElement>('code')
+const mapInput = byId<HTMLSelectElement>('map')
 const status = byId('status')
 const buttons = [byId<HTMLButtonElement>('host'), byId<HTMLButtonElement>('join')]
 const sound = new Sound()
 
+mapInput.append(...MAPS.map(({ name, map }) => new Option(name, map.id)))
 nameInput.value = localStorage.getItem('name') ?? ''
 codeInput.value = roomFromUrl() ?? ''
 
-byId('host').addEventListener('click', () => void start((name) => createMatch({ name, map: RESTAURANT })))
+byId('host').addEventListener('click', () => void start((name) => createMatch({
+  name, map: mapById(mapInput.value), rules: { ...DEFAULT_RULES, freeWeapons: FREE_WEAPONS },
+})))
 byId('lobby-form').addEventListener('submit', (e) => {
   e.preventDefault()
   if (!codeInput.value.trim()) { status.textContent = 'Enter a room code, or host a match.'; return }
-  void start((name) => joinMatch({ name, code: codeInput.value, loadMap }))
+  void start((name) => joinMatch({ name, code: codeInput.value, loadMap: mapById }))
 })
-
-function loadMap(id: string) {
-  if (id !== RESTAURANT.id) throw new Error(`Unknown map "${id}"`)
-  return RESTAURANT
-}
 
 async function start(connect: (name: string) => Promise<Match>): Promise<void> {
   const name = nameInput.value.trim()
@@ -47,7 +51,7 @@ async function start(connect: (name: string) => Promise<Match>): Promise<void> {
 }
 
 function play({ client, link, leave }: Match): void {
-  const renderer = new GameRenderer(canvas)
+  let renderer: GameRenderer | null = null
   const hud = new Hud()
   const pause = byId('pause')
   const controls = new Controls(canvas, (locked) => { pause.hidden = locked })
@@ -80,12 +84,11 @@ function play({ client, link, leave }: Match): void {
   })
   byId('leave').addEventListener('click', leave)
 
-  const resize = () => renderer.resize(innerWidth, innerHeight)
+  const resize = () => renderer?.resize(innerWidth, innerHeight)
   addEventListener('resize', resize)
-  resize()
 
   client.on((e: ClientEvent) => {
-    renderer.onEvent(e)
+    renderer?.onEvent(e)
     switch (e.type) {
       case 'shot': sound.shot(e.weapon.id, e.local ? undefined : e.origin); break
       case 'impact':
@@ -124,10 +127,14 @@ function play({ client, link, leave }: Match): void {
     const dt = Math.min(0.1, (now - last) / 1000)
     last = now
     const view = client.view(now)
-    if (!view.self || !client.rules) return
+    if (!view.self || !client.rules || !client.map) return
+    if (!renderer) {
+      renderer = new GameRenderer(canvas, client.map.id)
+      resize()
+    }
     if (view.self.alive && view.self.life !== life) {
       life = view.self.life
-      const spawn = nearestSpawn(view.self.pos)
+      const spawn = nearestSpawn(client.map.spawns, view.self.pos)
       controls.yaw = spawn.yaw
       controls.pitch = 0
     }
@@ -139,7 +146,6 @@ function play({ client, link, leave }: Match): void {
 }
 
 /** Which way to face after spawning. */
-function nearestSpawn(pos: { x: number; z: number }) {
-  const d = (s: (typeof RESTAURANT.spawns)[number]) => Math.hypot(s.pos.x - pos.x, s.pos.z - pos.z)
-  return RESTAURANT.spawns.reduce((a, b) => (d(b) < d(a) ? b : a))
+function nearestSpawn(spawns: readonly SpawnPoint[], pos: Vec3): SpawnPoint {
+  return spawns.reduce((a, b) => (distance(b.pos, pos) < distance(a.pos, pos) ? b : a))
 }

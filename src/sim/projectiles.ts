@@ -1,10 +1,8 @@
-import { type CollisionWorld, segmentVsBox } from './collision.ts'
-import { RADIUS, heightOf } from './player.ts'
+import { type Pose, sweepBody } from './body.ts'
+import type { CollisionWorld } from './collision.ts'
+import { heightOf } from './player.ts'
 import { DT, type WeaponDef } from './rules.ts'
-import { type Vec3, addScaled, lookDir, scale, vec } from './vec.ts'
-
-/** The chef's head is large: this much of the top of the body counts as a headshot. */
-export const HEAD_HEIGHT = 0.66
+import { type Vec3, addScaled, lookDir, scale } from './vec.ts'
 
 /**
  * A projectile in flight. Projectiles fly straight at constant speed, so everything about one
@@ -26,7 +24,7 @@ export interface Flight {
   endAge: number
 }
 
-export interface Target { id: number; pos: Vec3; crouched: boolean }
+export interface Target extends Pose { id: number }
 export interface TargetHit { id: number; age: number; headshot: boolean }
 
 export function launch(
@@ -47,7 +45,6 @@ export function sweepTargets(f: Flight, toAge: number, targets: readonly Target[
   const perTick = f.weapon.speed * DT
   const near = f.age * perTick
   const far = toAge * perTick
-  const r = RADIUS + f.weapon.radius
   let best: TargetHit | null = null
   for (const t of targets) {
     if (t.id === f.shooter) continue
@@ -60,21 +57,15 @@ export function sweepTargets(f: Flight, toAge: number, targets: readonly Target[
     const dx = mx - f.dir.x * along
     const dy = my - f.dir.y * along
     const dz = mz - f.dir.z * along
-    const reach = height / 2 + r * Math.SQRT2
+    // Generous: tall enough for a tilted head, wide enough for outstretched arms.
+    const reach = height / 2 + 0.5 + f.weapon.radius
     if (dx * dx + dy * dy + dz * dz > reach * reach) continue
 
-    const from = addScaled(f.origin, f.dir, near)
-    const box = {
-      min: vec(t.pos.x - r, t.pos.y - f.weapon.radius, t.pos.z - r),
-      max: vec(t.pos.x + r, t.pos.y + height + f.weapon.radius, t.pos.z + r),
-    }
-    const inside = from.x > box.min.x && from.x < box.max.x && from.y > box.min.y &&
-      from.y < box.max.y && from.z > box.min.z && from.z < box.max.z
-    const hit = inside ? { t: 0 } : segmentVsBox(from, scale(f.dir, far - near), box)
+    const hit = sweepBody(addScaled(f.origin, f.dir, near), scale(f.dir, far - near), f.weapon.radius, t)
     if (!hit) continue
     const age = f.age + (toAge - f.age) * hit.t
     if (best && best.age <= age) continue
-    best = { id: t.id, age, headshot: positionAt(f, age).y > t.pos.y + height - HEAD_HEIGHT }
+    best = { id: t.id, age, headshot: hit.head }
   }
   return best
 }

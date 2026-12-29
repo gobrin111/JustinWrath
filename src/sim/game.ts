@@ -1,11 +1,12 @@
+import { type SelfBlast, applySelfBlast, blastPosition, scheduleSelfBlast } from './blast.ts'
 import { type GameMap, validateMap } from './map.ts'
 import {
   type Command, type PlayerState, createPlayer, equipTier, eyeOf, heightOf, stepPlayer, weaponOf,
 } from './player.ts'
 import { type Rules, type WeaponDef, ticks } from './rules.ts'
-import { type Flight, type Target, launch, positionAt, sweepTargets } from './projectiles.ts'
+import { type Flight, type Target, launch, sweepTargets } from './projectiles.ts'
 import { pickRandomSpawn, pickSafeSpawn } from './spawning.ts'
-import { type Vec3, add, distance, fround, lerp, sub, vec } from './vec.ts'
+import { type Vec3, add, angleBetween, distance, fround, lerp, sub, vec } from './vec.ts'
 
 export type Phase = 'waiting' | 'playing' | 'ended'
 
@@ -25,6 +26,10 @@ export interface Shot {
 export interface Impact { tick: number; shooter: number; seq: number; age: number; target: number }
 export interface Score { id: number; name: string; kills: number; deaths: number; tier: number; /** Kills with the current weapon. */ progress: number }
 
+/** Best first. */
+export const ranking = (scores: readonly Score[], { freeWeapons }: Rules): Score[] => [...scores].sort((a, b) =>
+  (freeWeapons ? 0 : b.tier - a.tier || b.progress - a.progress) || b.kills - a.kills || a.deaths - b.deaths)
+
 export type GameEvent =
   | { type: 'spawn'; id: number; pos: Vec3 }
   | { type: 'hit'; attacker: number; target: number; damage: number; headshot: boolean; splash: boolean }
@@ -33,7 +38,7 @@ export type GameEvent =
   | { type: 'phase'; phase: Phase; winner: number | null }
   | { type: 'scores'; scores: Score[] }
 
-interface HistoryEntry { tick: number; pos: Vec3; crouched: boolean; life: number; alive: boolean }
+interface HistoryEntry { tick: number; pos: Vec3; yaw: number; pitch: number; crouched: boolean; life: number; alive: boolean }
 
 interface Entry {
   state: PlayerState
@@ -50,6 +55,8 @@ interface Entry {
   sinceDamage: number
   regen: number
   history: HistoryEntry[]
+  /** Their own rockets that are about to go off, in their own command time. */
+  blasts: SelfBlast[]
 }
 
 const MAX_REWIND = ticks(0.3)
@@ -58,7 +65,6 @@ const IDLE_AFTER = ticks(0.25)
 const MAX_QUEUE = 60
 /** How long shots and impacts are repeated in snapshots, so that lost packets don't lose them. */
 const RESEND = 12
-const SELF_DAMAGE = 0.5
 const DEATH_MEMORY = ticks(6)
 
 /** The authoritative match. It knows nothing about networking or rendering. */
@@ -107,11 +113,11 @@ export class Game {
     if (this.#players.has(id)) throw new Error(`Player ${id} already exists`)
     const entry: Entry = {
       state: createPlayer(id), name, kills: 0, deaths: 0, tierKills: 0, queue: [], lastSeq: 0,
-      budget: MAX_BUDGET, idleTicks: 0, respawnIn: 0, sinceDamage: 0, regen: 0, history: [],
+      budget: MAX_BUDGET, idleTicks: 0, respawnIn: 0, sinceDamage: 0, regen: 0, history: [], blasts: [],
     }
     // Late joiners start level with whoever is in last place.
     const others = this.players
-    if (this.phase === 'playing' && others.length) entry.state.tier = Math.min(...others.map((p) => p.tier))
+    if (this.phase === 'playing' && others.length && !this.rules.freeWeapons) entry.state.tier = Math.min(...others.map((p) => p.tier))
     this.#players.set(id, entry)
     this.#scoresDirty = true
     this.#spawn(entry, true)
@@ -150,7 +156,7 @@ export class Game {
   #stepPhase(): void {
     if (this.phase === 'waiting' || --this.timer > 0) return
     if (this.phase === 'playing') {
-      const [leader] = this.scores.sort((a, b) => b.tier - a.tier || b.progress - a.progress || b.kills - a.kills || a.deaths - b.deaths)
+      const [leader] = ranking(this.scores, this.rules)
       this.#setPhase('ended', leader?.id ?? null)
     } else if (this.#players.size >= 2) {
       this.#startMatch()
@@ -173,7 +179,7 @@ export class Game {
     const all = [...this.#players.values()]
     for (const e of all) {
       e.kills = e.deaths = e.tierKills = 0
-      e.state.tier = 0
+      if (!this.rules.freeWeapons) e.state.tier = 0
       e.state.alive = false
     }
     for (const e of all) this.#spawn(e, true)
@@ -194,6 +200,7 @@ export class Game {
     equipTier(p, tier, this.rules)
     e.regen = 0
     e.sinceDamage = 0
+    e.blasts = []
     this.#events.push({ type: 'spawn', id: p.id, pos: p.pos })
   }
 
@@ -219,8 +226,11 @@ export class Game {
   #runCommand(e: Entry, cmd: Command): void {
     const p = e.state
     const frozen = this.phase === 'ended'
+    if (!frozen) this.#selfBlasts(e, cmd.seq)
+    const { tier } = p
     const fired = stepPlayer(p, cmd, { collision: this.map.collision, rules: this.rules, frozen })
-    if (fired) this.#fire(p, fired, cmd)
+    if (p.tier !== tier) this.#scoresDirty = true
+    if (fired) this.#fire(e, fired, cmd)
     if (p.alive && p.pos.y < this.map.killY) this.#kill(p.id, null, null, false)
   }
 
@@ -229,10 +239,13 @@ export class Game {
    * It then catches up to the present past the enemies' remembered positions. From there on it flies
    * in real time, so what the shooter saw is what happens, and everyone can still see it and dodge.
    */
-  #fire(p: PlayerState, weapon: WeaponDef, cmd: Command): void {
+  #fire(e: Entry, weapon: WeaponDef, cmd: Command): void {
+    const p = e.state
     const at = Math.min(this.tick, Math.max(cmd.viewTick, this.tick - MAX_REWIND))
     const f = launch(this.map.collision, weapon, p.id, cmd.seq, eyeOf(p), p.yaw, p.pitch, at)
     const lag = this.tick - at
+    const own = scheduleSelfBlast(f, p)
+    if (own) e.blasts.push(own)
     this.#shots.push({
       tick: this.tick, shooter: p.id, seq: cmd.seq, weapon: weapon.id, lag, origin: f.origin, yaw: p.yaw, pitch: p.pitch,
     })
@@ -241,6 +254,18 @@ export class Game {
       if (this.#fly(f, next, this.#rewound(p.id, at + next))) return
     }
     this.#flights.push(f)
+  }
+
+  #selfBlasts(e: Entry, seq: number): void {
+    const due = e.blasts.filter((b) => b.dueSeq <= seq)
+    if (!due.length) return
+    e.blasts = e.blasts.filter((b) => b.dueSeq > seq)
+    for (const b of due) this.#selfBlast(e, b.pos, b.weapon)
+  }
+
+  #selfBlast(e: Entry, pos: Vec3, weapon: WeaponDef): void {
+    const damage = applySelfBlast(e.state, pos, weapon, this.map.collision)
+    if (damage > 0) this.#damage(e.state.id, damage, e.state.id, weapon, false, true)
   }
 
   /** Living enemies where they were at an earlier (possibly fractional) tick. */
@@ -254,7 +279,10 @@ export class Game {
       const a = after > 0 ? e.history[after - 1]! : b
       if (!a || !b || !b.alive || b.life !== p.life) continue
       const t = a.life === b.life && b.tick > a.tick ? Math.min(1, (at - a.tick) / (b.tick - a.tick)) : 1
-      targets.push({ id: p.id, pos: lerp(a.pos, b.pos, t), crouched: b.crouched })
+      targets.push({
+        id: p.id, pos: lerp(a.pos, b.pos, t), crouched: b.crouched,
+        yaw: a.yaw + angleBetween(a.yaw, b.yaw) * t, pitch: a.pitch + (b.pitch - a.pitch) * t,
+      })
     }
     return targets
   }
@@ -289,15 +317,22 @@ export class Game {
   #splash(f: Flight, age: number, direct: number | null): void {
     const { splash } = f.weapon
     if (!splash) return
-    // Step back slightly so that the blast starts in front of the wall it hit.
-    const pos = positionAt(f, Math.max(0, age - 0.2))
+    const pos = blastPosition(f, age)
+    if (direct !== null) {
+      // It hit someone instead of the wall it was heading for, so the scheduled blast is off.
+      const shooter = this.#players.get(f.shooter)
+      const planned = shooter?.blasts.length ?? 0
+      if (shooter) {
+        shooter.blasts = shooter.blasts.filter((b) => b.seq !== f.seq)
+        if (shooter.blasts.length < planned) this.#selfBlast(shooter, pos, f.weapon)
+      }
+    }
     for (const p of this.players) {
-      if (!p.alive || p.id === direct) continue
+      if (!p.alive || p.id === direct || p.id === f.shooter) continue
       const toMiddle = sub(add(p.pos, vec(0, heightOf(p) / 2, 0)), pos)
       const d = distance(toMiddle, vec())
       if (d >= splash.radius || this.map.collision.raycast(pos, toMiddle)) continue
-      const damage = splash.damage * (1 - d / splash.radius) * (p.id === f.shooter ? SELF_DAMAGE : 1)
-      this.#damage(p.id, damage, f.shooter, f.weapon, false, true)
+      this.#damage(p.id, splash.damage * (1 - d / splash.radius), f.shooter, f.weapon, false, true)
     }
   }
 
@@ -325,9 +360,10 @@ export class Game {
     this.#scoresDirty = true
     if (this.phase !== 'playing') return
 
-    if (!killer && this.rules.suicideDemotes) this.#setTier(victim, victim.state.tier - 1)
+    if (!killer && this.rules.suicideDemotes && !this.rules.freeWeapons) this.#setTier(victim, victim.state.tier - 1)
     if (!killer) return
     killer.kills++
+    if (this.rules.freeWeapons) return
     // Only the current weapon promotes: no skipping tiers with a double kill or a late rocket.
     if (weapon !== weaponOf(killer.state, this.rules)) return
     if (++killer.tierKills < this.rules.killsPerTier) return
@@ -357,7 +393,7 @@ export class Game {
         p.health = Math.min(this.rules.maxHealth, p.health + whole)
       }
     }
-    e.history.push({ tick: this.tick, pos: p.pos, crouched: p.crouched, life: p.life, alive: p.alive })
+    e.history.push({ tick: this.tick, pos: p.pos, yaw: p.yaw, pitch: p.pitch, crouched: p.crouched, life: p.life, alive: p.alive })
     if (e.history.length > MAX_REWIND + 2) e.history.shift()
   }
 }

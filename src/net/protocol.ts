@@ -4,7 +4,7 @@ import type { Rules } from '../sim/rules.ts'
 import type { Vec3 } from '../sim/vec.ts'
 
 /** Bump on any incompatible change: mismatched builds are refused on join. */
-export const PROTOCOL_VERSION = 2
+export const PROTOCOL_VERSION = 4
 
 export type ClientMessage = { type: 'hello'; version: number; name: string } | { type: 'ready' }
 export type RejectReason = 'full' | 'version' | 'timeout'
@@ -101,6 +101,7 @@ export function encodeSnapshot(s: Snapshot, rules: Rules): ArrayBuffer {
     w.u8(+p.alive | (+p.onGround << 1) | (+p.crouched << 2) | (+p.jumpHeld << 3) | (+p.triggerHeld << 4))
     w.u8(p.life); w.vec(p.pos); w.vec(p.vel); w.f32(p.yaw); w.f32(p.pitch)
     w.u16(p.health); w.u8(p.tier); w.u8(p.ammo)
+    rules.ladder.forEach((weapon, i) => w.u8(p.stowed[i] ?? weapon.magazine))
     w.u16(p.cooldown); w.u16(p.reload); w.u16(p.protection)
   }
   w.u8(Math.min(255, s.shots.length))
@@ -134,7 +135,7 @@ export function decodeSnapshot(data: ArrayBuffer, rules: Rules): Snapshot | null
         const flags = r.u8()
         return {
           id, life: r.u8(), pos: r.vec(), vel: r.vec(), yaw: r.f32(), pitch: r.f32(),
-          health: r.u16(), tier: r.u8(), ammo: r.u8(),
+          health: r.u16(), tier: r.u8(), ammo: r.u8(), stowed: rules.ladder.map(() => r.u8()),
           cooldown: r.u16(), reload: r.u16(), protection: r.u16(),
           alive: !!(flags & 1), onGround: !!(flags & 2), crouched: !!(flags & 4),
           jumpHeld: !!(flags & 8), triggerHeld: !!(flags & 16),

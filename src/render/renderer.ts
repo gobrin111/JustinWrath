@@ -6,9 +6,15 @@ import type { Rules, WeaponDef } from '../sim/rules.ts'
 import { Effects } from './effects.ts'
 import { Chef, type WeaponModel, createWeapon, material, playerColor, projectileGeometry } from './models.ts'
 import { reloadTurn } from './launcher.ts'
+import { createMall } from './mall.ts'
 import { createRestaurant } from './restaurant.ts'
 
 const FOV = 80
+/** `bounce` is the light coming back up off the floor, which is what lights ceilings. */
+const LEVELS: Record<string, { create: () => THREE.Group; bounce: number; ambient: number }> = {
+  mall: { create: createMall, bounce: 0xcfc6bb, ambient: 2.5 },
+  restaurant: { create: createRestaurant, bounce: 0x9a7a62, ambient: 2.1 },
+}
 const MAX_PROJECTILES = 128
 const CRUMBS: Record<string, readonly number[]> = {
   'maki-pistol': [0xfbf8ee, 0xfbf8ee, 0x1c2f22, 0xf0895f],
@@ -19,16 +25,17 @@ const HAND: Record<string, THREE.Vector3> = {
   'ebi-launcher': new THREE.Vector3(0.34, -0.44, -0.62),
 }
 
-/** Where the launcher is held while its owner feeds it. */
-const FEEDING = new THREE.Vector3(0.2, -0.24, -1.5)
-const FEEDING_TURN = Math.PI - 0.5
+/** Where the launcher is held while its owner feeds it: down in the corner, clear of the crosshair. */
+const FEEDING = new THREE.Vector3(1.2, -0.6, -1.95)
+/** Three-quarters round, to show his side as well as his face. */
+const FEEDING_TURN = Math.PI - 1.15
 
 const reloadProgress = (p: PlayerState, def: WeaponDef): number | null => (p.reload > 0 ? 1 - p.reload / def.reload : null)
 const damp = (from: number, to: number, rate: number, dt: number): number => to + (from - to) * Math.exp(-rate * dt)
 
 export class GameRenderer {
   readonly renderer: THREE.WebGLRenderer
-  #scene = new THREE.Scene()
+  readonly scene = new THREE.Scene()
   #camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 80)
   /** The held weapon is drawn on top in its own scene, so it never pokes through walls. */
   #handScene = new THREE.Scene()
@@ -42,27 +49,33 @@ export class GameRenderer {
   #raise = 0
   #bob = 0
   #eyeHeight = 1.65
+  /** Climbing a step moves the player at once; this eases the camera after them. */
+  #stepLag = 0
+  #lastY = 0
+  #lastLife = -1
   #dummy = new THREE.Object3D()
   #muzzle = new THREE.Vector3()
   #trail = 0
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, mapId: string) {
+    const level = LEVELS[mapId]
+    if (!level) throw new Error(`Nothing to draw for map "${mapId}"`)
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     this.renderer.autoClear = false
     this.renderer.shadowMap.enabled = true
-    this.#scene.background = new THREE.Color(0x201c1b)
+    this.scene.background = new THREE.Color(0x201c1b)
 
     const sun = new THREE.DirectionalLight(0xfff0d8, 1.7)
     sun.position.set(6, 20, -9)
     sun.castShadow = true
     sun.shadow.mapSize.set(2048, 2048)
     sun.shadow.normalBias = 0.05
-    Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 45 })
+    Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 24, bottom: -24, near: 1, far: 50 })
     // The level never moves, so its shadows are drawn just once.
     this.renderer.shadowMap.autoUpdate = false
     this.renderer.shadowMap.needsUpdate = true
-    this.#scene.add(new THREE.HemisphereLight(0xfff6e8, 0x9a7a62, 2.1), sun, createRestaurant(), this.#effects.root)
+    this.scene.add(new THREE.HemisphereLight(0xfff6e8, level.bounce, level.ambient), sun, level.create(), this.#effects.root)
 
     const key = new THREE.DirectionalLight(0xfff0d8, 2)
     key.position.set(-1, 3, 2)
@@ -74,7 +87,7 @@ export class GameRenderer {
       shots.count = 0
       shots.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
       this.#shots.set(id, shots)
-      this.#scene.add(shots)
+      this.scene.add(shots)
     }
   }
 
@@ -107,7 +120,7 @@ export class GameRenderer {
     this.#updateProjectiles(view.projectiles, self?.id ?? null, dt)
     this.#effects.update(dt)
     this.renderer.clear()
-    this.renderer.render(this.#scene, this.#camera)
+    this.renderer.render(this.scene, this.#camera)
     if (self?.alive) {
       this.#updateHand(self, rules, dt)
       this.renderer.clearDepth()
@@ -118,7 +131,13 @@ export class GameRenderer {
   #placeCamera(self: PlayerState, look: { yaw: number; pitch: number }, dt: number): void {
     const height = self.alive ? eyeOf(self).y - self.pos.y : 0.35
     this.#eyeHeight = damp(this.#eyeHeight, height, 16, dt)
-    this.#camera.position.set(self.pos.x, self.pos.y + this.#eyeHeight, self.pos.z)
+    const climbed = self.pos.y - this.#lastY
+    if (self.life !== this.#lastLife) this.#stepLag = 0
+    else if (self.onGround && Math.abs(climbed) < 0.5) this.#stepLag -= climbed
+    this.#stepLag = damp(Math.max(-0.5, Math.min(0.5, this.#stepLag)), 0, 14, dt)
+    this.#lastY = self.pos.y
+    this.#lastLife = self.life
+    this.#camera.position.set(self.pos.x, self.pos.y + this.#eyeHeight + this.#stepLag, self.pos.z)
     this.#camera.rotation.set(look.pitch, look.yaw, self.alive ? 0 : 0.5, 'YXZ')
   }
 
@@ -145,6 +164,10 @@ export class GameRenderer {
     const heavy = def.splash ? 2.2 : 1
     const { position, rotation } = weapon.root
     position.lerpVectors(HAND[def.id]!, FEEDING, turn)
+    // Halfway round he is side on and widest, so swing him low and wide of the crosshair.
+    const swing = Math.sin(turn * Math.PI)
+    position.x += swing * 0.28
+    position.y -= swing * 0.22
     position.x += Math.sin(this.#bob) * sway
     position.y += Math.abs(Math.cos(this.#bob)) * sway - (1 - this.#raise) * 0.4 - dip * 0.16
     position.z += this.#kick * 0.045 * heavy
@@ -157,7 +180,7 @@ export class GameRenderer {
       if (!entry) {
         entry = { chef: new Chef(playerColor(p.id)), life: p.life, ammo: p.ammo }
         this.#chefs.set(p.id, entry)
-        this.#scene.add(entry.chef.root)
+        this.scene.add(entry.chef.root)
       }
       const { chef } = entry
       if (chef.root.visible && !p.alive) {
@@ -173,7 +196,7 @@ export class GameRenderer {
     }
     for (const [id, { chef }] of this.#chefs) {
       if (others.some((p) => p.id === id)) continue
-      this.#scene.remove(chef.root)
+      this.scene.remove(chef.root)
       chef.dispose()
       this.#chefs.delete(id)
     }
@@ -192,7 +215,7 @@ export class GameRenderer {
       const own = p.shooter === selfId
       this.#muzzle.set(own ? 0.17 : 0.2, own ? -0.13 : -0.25, 0)
         .applyAxisAngle(d.up, Math.atan2(-p.dir.x, -p.dir.z))
-        .multiplyScalar(Math.max(0, 1 - p.travelled / 10))
+        .multiplyScalar(Math.max(0, 1 - p.travelled / 3.5))
       d.position.copy(p.pos as THREE.Vector3)
       d.lookAt(p.pos.x - p.dir.x, p.pos.y - p.dir.y, p.pos.z - p.dir.z)
       d.position.add(this.#muzzle)

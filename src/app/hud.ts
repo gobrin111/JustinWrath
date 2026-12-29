@@ -1,5 +1,5 @@
 import type { ClientSession, EndReason, View } from '../net/client.ts'
-import type { Score } from '../sim/game.ts'
+import { type Score, ranking } from '../sim/game.ts'
 import { weaponOf } from '../sim/player.ts'
 import type { Rules } from '../sim/rules.ts'
 
@@ -46,7 +46,7 @@ export class Hud {
   update(client: ClientSession, view: View, rules: Rules, showScores: boolean): void {
     const { self } = view
     const me = client.scores.find((s) => s.id === client.id)
-    const ranked = [...client.scores].sort((a, b) => b.tier - a.tier || b.progress - a.progress || b.kills - a.kills)
+    const ranked = ranking(client.scores, rules)
     const waiting = view.phase === 'waiting'
     const seconds = Math.ceil(view.secondsLeft)
     this.#text('clock', waiting ? '' : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`)
@@ -72,7 +72,8 @@ export class Hud {
       })
       const next = rules.ladder[self.tier + 1]
       const goal = next ? `for the ${next.name}` : 'to win'
-      this.#text('progress', waiting || !me ? '' : `${me.progress} / ${rules.killsPerTier} kills ${goal}`)
+      this.#text('progress', rules.freeWeapons ? rules.ladder.map((w, i) => `[${i + 1}] ${w.name}`).join('   ')
+        : waiting || !me ? '' : `${me.progress} / ${rules.killsPerTier} kills ${goal}`)
     }
 
     const winner = client.scores.find((s) => s.id === client.winner)
@@ -93,7 +94,7 @@ export class Hud {
       return tr
     }
     byId('scores').replaceChildren(row(['Player', 'Weapon', 'Kills', 'Deaths'], 'th'), ...ranked.map((s) => {
-      const tr = row([s.name, `${rules.ladder[s.tier]?.name} (${s.progress}/${rules.killsPerTier})`, `${s.kills}`, `${s.deaths}`], 'td')
+      const tr = row([s.name, `${rules.ladder[s.tier]?.name}${rules.freeWeapons ? '' : ` (${s.progress}/${rules.killsPerTier})`}`, `${s.kills}`, `${s.deaths}`], 'td')
       if (s.id === me) tr.className = 'me'
       return tr
     }))

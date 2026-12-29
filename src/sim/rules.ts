@@ -23,7 +23,14 @@ export interface WeaponDef {
   radius: number
   /** Metres before it disappears. */
   range: number
-  splash: { radius: number; damage: number } | null
+  splash: {
+    radius: number
+    damage: number
+    /** Share of the damage done to the shooter. */
+    selfDamage: number
+    /** Push on the shooter at the centre of the blast, in metres per second: this is what makes rocket jumps. */
+    selfKnockback: number
+  } | null
 }
 
 /** Everything that both the host and predicting clients must agree on. The host sends it on join. */
@@ -32,6 +39,8 @@ export interface Rules {
   /** The gun game progression. A kill with the last weapon wins. */
   ladder: WeaponDef[]
   killsPerTier: number
+  /** Players pick any weapon at any time instead of climbing the ladder. Most kills when time runs out wins. */
+  freeWeapons: boolean
   suicideDemotes: boolean
   maxHealth: number
   /** Ticks without damage before health regenerates, and health gained per tick after that. */
@@ -55,14 +64,15 @@ export const DEFAULT_RULES: Rules = {
   ladder: [
     {
       id: 'maki-pistol', name: 'Maki Pistol', damage: 25, headshotMultiplier: 1.6, interval: ticks(0.17), automatic: false,
-      magazine: 8, reload: ticks(1.3), speed: 55, radius: 0.08, range: 80, splash: null,
+      magazine: 8, reload: ticks(1.3), speed: 55, radius: 0.03, range: 80, splash: null,
     },
     {
       id: 'ebi-launcher', name: 'Ebi Launcher', damage: 100, headshotMultiplier: 1, interval: ticks(0.4), automatic: false,
-      magazine: 1, reload: ticks(1.4), speed: 24, radius: 0.15, range: 80, splash: { radius: 3.5, damage: 85 },
+      magazine: 1, reload: ticks(1.4), speed: 24, radius: 0.1, range: 80, splash: { radius: 3.5, damage: 85, selfDamage: 0.25, selfKnockback: 11 },
     },
   ],
   killsPerTier: 5,
+  freeWeapons: false,
   suicideDemotes: true,
   maxHealth: 100,
   regenDelay: ticks(5),

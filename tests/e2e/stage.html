@@ -4,15 +4,16 @@
   import { DEFAULT_RULES as rules } from '/src/sim/rules.ts'
   import { createPlayer, equipTier } from '/src/sim/player.ts'
   import { lookDir, vec } from '/src/sim/vec.ts'
-  const g = new GameRenderer(document.getElementById('c')); g.resize(innerWidth, innerHeight)
+  const g = new GameRenderer(document.getElementById('c'), new URLSearchParams(location.search).get('map') ?? 'restaurant'); g.resize(innerWidth, innerHeight)
   const mk = (id, x, z, yaw, tier, y = 0, extra = {}) => { const p = { ...createPlayer(id), alive: true, onGround: true, health: 100, pos: vec(x, y, z), yaw }; equipTier(p, tier, rules); return Object.assign(p, { cooldown: 0 }, extra) }
-  window.shoot = (x, z, yaw, tier, others = [], y = 0, shots = [], boom = null, extra = {}) => {
+  window.shoot = (x, z, yaw, tier, others = [], y = 0, shots = [], boom = null, extra = {}, pitch = 0) => {
     const self = mk(1, x, z, yaw, tier, y, extra)
     if (boom) g.onEvent({ type: 'impact', shooter: 1, weapon: rules.ladder[1], pos: vec(...boom), dir: vec(0, 0, -1), target: null })
     const projectiles = shots.map(([w, sx, sy, sz, a], i) => ({ weapon: rules.ladder[w], shooter: 9, seq: i, pos: vec(sx, sy, sz), dir: lookDir(a, 0), travelled: 12 + i }))
     const view = { self, others: others.map((o) => mk(...o)), projectiles, phase: 'playing', secondsLeft: 100 }
-    for (let i = 0; i < (boom ? 5 : 40); i++) g.render(view, rules, { yaw, pitch: 0 }, 0.02)
+    for (let i = 0; i < (boom ? 5 : 40); i++) g.render(view, rules, { yaw, pitch }, 0.02)
     return g.renderer.info.render.calls
   }
+  window.triangles = () => { let n = 0; g.scene.traverse((o) => { if (o.isMesh && !o.isInstancedMesh) n += (o.geometry.index ?? o.geometry.attributes.position).count / 3 }); return Math.round(n) }
   window.ready = true
 </script>

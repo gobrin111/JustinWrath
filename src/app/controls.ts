@@ -5,6 +5,7 @@ const KEYS: Record<string, number> = {
   KeyA: Button.Left, ArrowLeft: Button.Left, KeyD: Button.Right, ArrowRight: Button.Right,
   // Not Ctrl: Ctrl+W would close the tab.
   Space: Button.Jump, KeyC: Button.Crouch, ShiftLeft: Button.Sprint, KeyR: Button.Reload,
+  Digit1: Button.Weapon1, Digit2: Button.Weapon2,
 }
 const MOUSE = 'Mouse'
 const MAX_PITCH = 1.55

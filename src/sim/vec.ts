@@ -18,3 +18,9 @@ export const normalize = (a: Vec3): Vec3 => {
 /** three.js convention: yaw 0 looks down -Z, positive yaw turns left, positive pitch looks up. */
 export const lookDir = (yaw: number, pitch: number): Vec3 =>
   vec(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch))
+
+/** The shortest turn from one angle to another, in radians. */
+export const angleBetween = (from: number, to: number): number => {
+  const d = (to - from) % (Math.PI * 2)
+  return d > Math.PI ? d - Math.PI * 2 : d < -Math.PI ? d + Math.PI * 2 : d
+}

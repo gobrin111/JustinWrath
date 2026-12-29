@@ -141,6 +141,48 @@ test('every shot is seen exactly once by everyone, even with heavy packet loss',
   expect(b.client.view(lab.now).projectiles).toHaveLength(0)
 })
 
+test('a weapon picked by a lagging player shows up at once and matches the host', async () => {
+  const lab = new Lab({ ...DEFAULT_RULES, freeWeapons: true })
+  const { client } = lab.join('A', { latency: 80 })
+  await lab.run(1500)
+  client.input = { buttons: Button.Weapon2, yaw: 0, pitch: 0 }
+  await lab.run(40)
+  expect(client.view(lab.now).self!.tier).toBe(1)
+  expect(lab.host.game.player(client.id!)!.tier).toBe(0)
+  client.input = { buttons: 0, yaw: 0, pitch: 0 }
+  let flickered = false
+  await lab.run(1000, () => { flickered ||= client.view(lab.now).self!.tier !== 1 })
+  expect(flickered).toBe(false)
+  expect(lab.host.game.player(client.id!)!.tier).toBe(1)
+})
+
+test('rocket jumps are predicted exactly, with no rubber-banding', async () => {
+  const launcherOnly = { ...DEFAULT_RULES, ladder: [DEFAULT_RULES.ladder[1]!] }
+  const lab = new Lab(launcherOnly)
+  const { client } = lab.join('Jumper', { latency: 70 })
+  await lab.run(2500)
+  let last = client.view(lab.now).self!
+  let peak = 0
+  let worst = 0
+  let t = 0
+  // Jump and fire at the floor behind, twice, then stand still.
+  await lab.run(3600, () => {
+    const beat = t++ % 450
+    client.input = { buttons: beat < 20 ? Button.Jump | Button.Fire | Button.Forward : beat < 200 ? Button.Forward : 0, yaw: 0, pitch: -1.3 }
+    const self = client.view(lab.now).self!
+    peak = Math.max(peak, self.pos.y)
+    // Compare each frame's movement with the speed at that moment.
+    if (self.life === last.life) worst = Math.max(worst, distance(self.pos, last.pos))
+    last = self
+  })
+  client.input = { buttons: 0, yaw: 0, pitch: 0 }
+  await lab.run(3000)
+  expect(peak).toBeGreaterThan(4)
+  // At about 17 m/s a tick covers 0.28 m; a correction of the whole push would be far more.
+  expect(worst).toBeLessThan(0.6)
+  expect(client.view(lab.now).self!.pos).toEqual(lab.host.game.player(client.id!)!.pos)
+})
+
 test('full rooms, version mismatches and silent players are turned away', async () => {
   const lab = new Lab({ ...DEFAULT_RULES, maxPlayers: 2 })
   lab.join('A')
