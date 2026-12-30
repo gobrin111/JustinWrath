@@ -6,6 +6,8 @@ import { Builder } from './build.ts'
  * tube, his arms are the grips, and his open mouth is the barrel, which is on the Y = AXIS line.
  */
 export const AXIS = 0.17
+/** The front of his face. */
+export const MOUTH_Z = -0.6
 /** Where a loaded prawn rests, nose just out of the mouth. */
 const LOADED_Z = -0.4
 const HELD_OUT_Z = -1.02

@@ -1,12 +1,16 @@
 import { type SelfBlast, applySelfBlast, blastPosition, scheduleSelfBlast } from './blast.ts'
-import { type GameMap, validateMap } from './map.ts'
 import {
-  type Command, type PlayerState, createPlayer, equipTier, eyeOf, heightOf, stepPlayer, weaponOf,
+  type Craft, FIRST_HELI_ID, GUNNER, type HeliState, NO_PILOT, aimOf, blastGap, createHeli, isHeliId, leaveSeat, openSeat,
+  ride, stepHeli, stepOut, takeSeat,
+} from './heli.ts'
+import { type GameMap, type SpawnPoint, validateMap } from './map.ts'
+import {
+  Button, type Command, type PlayerState, createPlayer, equipTier, heightOf, stepPlayer, weaponOf,
 } from './player.ts'
 import { type Rules, type WeaponDef, ticks } from './rules.ts'
 import { type Flight, type Target, launch, sweepTargets } from './projectiles.ts'
 import { pickRandomSpawn, pickSafeSpawn } from './spawning.ts'
-import { type Vec3, add, angleBetween, distance, fround, lerp, sub, vec } from './vec.ts'
+import { type Vec3, add, angleBetween, distance, fround, lerp, mixQuat, sub, vec } from './vec.ts'
 
 export type Phase = 'waiting' | 'playing' | 'ended'
 
@@ -35,6 +39,7 @@ export type GameEvent =
   | { type: 'hit'; attacker: number; target: number; damage: number; headshot: boolean; splash: boolean }
   | { type: 'kill'; killer: number | null; victim: number; weapon: string | null; headshot: boolean }
   | { type: 'tier'; id: number; tier: number; weapon: string }
+  | { type: 'wreck'; heli: number; pos: Vec3 }
   | { type: 'phase'; phase: Phase; winner: number | null }
   | { type: 'scores'; scores: Score[] }
 
@@ -55,10 +60,24 @@ interface Entry {
   sinceDamage: number
   regen: number
   history: HistoryEntry[]
+  useHeld: boolean
   /** Their own rockets that are about to go off, in their own command time. */
   blasts: SelfBlast[]
 }
 
+interface HeliEntry {
+  state: HeliState
+  home: SpawnPoint
+  respawnIn: number
+  emptyFor: number
+  sinceDamage: number
+  /** Whoever hit it last gets the credit if it then crashes. */
+  lastHit: { attacker: number; weapon: WeaponDef; tick: number } | null
+  history: { tick: number; life: number; alive: boolean; pos: Vec3; rot: HeliState['rot'] }[]
+}
+
+const CRASH_CREDIT = ticks(10)
+const HELI_REGEN_DELAY = ticks(8)
 const MAX_REWIND = ticks(0.3)
 const MAX_BUDGET = ticks(0.25)
 const IDLE_AFTER = ticks(0.25)
@@ -78,6 +97,7 @@ export class Game {
   timer = 0
 
   #players = new Map<number, Entry>()
+  #helis: HeliEntry[] = []
   #flights: Flight[] = []
   #deaths: { tick: number; pos: Vec3 }[] = []
   #events: GameEvent[] = []
@@ -92,9 +112,13 @@ export class Game {
     this.map = map
     this.rules = rules
     this.#rand = rand
+    this.#helis = (map.helis ?? []).map((home, i) => ({
+      state: createHeli(FIRST_HELI_ID + i, home, rules.heli), home, respawnIn: 0, emptyFor: 0, sinceDamage: 0, lastHit: null, history: [],
+    }))
   }
 
   get players(): PlayerState[] { return [...this.#players.values()].map((e) => e.state) }
+  get helis(): HeliState[] { return this.#helis.map((h) => h.state) }
   get flights(): readonly Flight[] { return this.#flights }
   /** Launches and player hits from the last few ticks. */
   get shots(): readonly Shot[] { return this.#shots }
@@ -113,7 +137,7 @@ export class Game {
     if (this.#players.has(id)) throw new Error(`Player ${id} already exists`)
     const entry: Entry = {
       state: createPlayer(id), name, kills: 0, deaths: 0, tierKills: 0, queue: [], lastSeq: 0,
-      budget: MAX_BUDGET, idleTicks: 0, respawnIn: 0, sinceDamage: 0, regen: 0, history: [], blasts: [],
+      budget: MAX_BUDGET, idleTicks: 0, respawnIn: 0, sinceDamage: 0, regen: 0, history: [], blasts: [], useHeld: false,
     }
     // Late joiners start level with whoever is in last place.
     const others = this.players
@@ -125,7 +149,10 @@ export class Game {
   }
 
   removePlayer(id: number): void {
-    if (!this.#players.delete(id)) return
+    const leaving = this.#players.get(id)
+    if (!leaving) return
+    this.#vacate(leaving.state)
+    this.#players.delete(id)
     this.#flights = this.#flights.filter((f) => f.shooter !== id)
     this.#scoresDirty = true
     if (this.phase === 'playing' && this.#players.size < 2) this.#setPhase('waiting')
@@ -142,6 +169,7 @@ export class Game {
     this.tick++
     this.#stepPhase()
     for (const e of this.#players.values()) this.#runCommands(e)
+    for (const h of this.#helis) this.#stepHeliUpkeep(h)
     this.#stepFlights()
     for (const e of this.#players.values()) this.#upkeep(e)
     this.#deaths = this.#deaths.filter((d) => this.tick - d.tick < DEATH_MEMORY)
@@ -177,7 +205,9 @@ export class Game {
     this.#deaths = []
     this.#setPhase('playing')
     const all = [...this.#players.values()]
+    for (const h of this.#helis) this.#resetHeli(h)
     for (const e of all) {
+      this.#vacate(e.state)
       e.kills = e.deaths = e.tierKills = 0
       if (!this.rules.freeWeapons) e.state.tier = 0
       e.state.alive = false
@@ -219,7 +249,8 @@ export class Game {
     // A stalled connection must not leave a player hanging in the air or protected forever.
     if (e.idleTicks > IDLE_AFTER) {
       e.budget = Math.max(0, e.budget - 1)
-      this.#runCommand(e, { seq: e.lastSeq, buttons: 0, yaw: e.state.yaw, pitch: e.state.pitch, viewTick: this.tick })
+      const { yaw, pitch } = e.state
+      this.#runCommand(e, { seq: e.lastSeq, buttons: 0, yaw, pitch, viewTick: this.tick })
     }
   }
 
@@ -227,10 +258,21 @@ export class Game {
     const p = e.state
     const frozen = this.phase === 'ended'
     if (!frozen) this.#selfBlasts(e, cmd.seq)
+    if (!frozen) this.#board(e, cmd.buttons)
     const { tier } = p
-    const fired = stepPlayer(p, cmd, { collision: this.map.collision, rules: this.rules, frozen })
+    const context = { collision: this.map.collision, rules: this.rules, frozen, flight: this.map.flight }
+    const heli = this.#heli(p.vehicle)
+    let fired: WeaponDef | null
+    if (heli) {
+      const result = ride(p, heli.state, cmd, context)
+      fired = result.fired
+      if (fired) this.#fire(e, fired, cmd)
+      if (result.crash > 0) this.#damageHeli(heli, result.crash, null, null, false)
+    } else {
+      fired = stepPlayer(p, cmd, context)
+      if (fired) this.#fire(e, fired, cmd)
+    }
     if (p.tier !== tier) this.#scoresDirty = true
-    if (fired) this.#fire(e, fired, cmd)
     if (p.alive && p.pos.y < this.map.killY) this.#kill(p.id, null, null, false)
   }
 
@@ -242,12 +284,16 @@ export class Game {
   #fire(e: Entry, weapon: WeaponDef, cmd: Command): void {
     const p = e.state
     const at = Math.min(this.tick, Math.max(cmd.viewTick, this.tick - MAX_REWIND))
-    const f = launch(this.map.collision, weapon, p.id, cmd.seq, eyeOf(p), p.yaw, p.pitch, at)
+    const heli = this.#heli(p.vehicle)
+    // A pilot flies in the present; a gunner sees their own helicopter as late as everything else.
+    const craft = heli && p.seat === GUNNER ? this.#craftAt(heli, at) ?? heli.state : heli?.state ?? null
+    const aim = aimOf(p, craft)
+    const f = launch(this.map.collision, weapon, p.id, cmd.seq, aim.origin, aim.yaw, aim.pitch, at)
     const lag = this.tick - at
     const own = scheduleSelfBlast(f, p)
     if (own) e.blasts.push(own)
     this.#shots.push({
-      tick: this.tick, shooter: p.id, seq: cmd.seq, weapon: weapon.id, lag, origin: f.origin, yaw: p.yaw, pitch: p.pitch,
+      tick: this.tick, shooter: p.id, seq: cmd.seq, weapon: weapon.id, lag, origin: f.origin, yaw: aim.yaw, pitch: aim.pitch,
     })
     while (f.age < lag) {
       const next = Math.min(f.age + 1, lag)
@@ -268,12 +314,102 @@ export class Game {
     if (damage > 0) this.#damage(e.state.id, damage, e.state.id, weapon, false, true)
   }
 
+  #heli(id: number): HeliEntry | undefined { return this.#helis.find((h) => h.state.id === id) }
+
+  /** Getting in and out, and changing seats. */
+  #board(e: Entry, buttons: number): void {
+    const p = e.state
+    const use = (buttons & Button.Use) !== 0
+    const pressed = use && !e.useHeld
+    e.useHeld = use
+    if (!p.alive) return
+    const mine = this.#heli(p.vehicle)
+    if (mine) {
+      const seat = buttons & Button.Weapon1 ? 0 : buttons & Button.Weapon2 ? 1 : p.seat
+      if (pressed) stepOut(mine.state, p, this.rules, this.map.collision)
+      else if (seat !== p.seat && mine.state.crew[seat] === 0) {
+        leaveSeat(mine.state, p)
+        takeSeat(mine.state, p, seat, this.rules)
+      }
+    } else if (pressed) {
+      const near = this.#helis.filter((h) => openSeat(h.state, p) !== null)
+        .sort((a, b) => distance(a.state.pos, p.pos) - distance(b.state.pos, p.pos))[0]
+      if (near) takeSeat(near.state, p, openSeat(near.state, p)!, this.rules)
+    }
+  }
+
+  #vacate(p: PlayerState): void {
+    const heli = this.#heli(p.vehicle)
+    if (heli) leaveSeat(heli.state, p)
+    p.vehicle = p.seat = 0
+  }
+
+  #resetHeli(h: HeliEntry): void {
+    for (const id of h.state.crew) if (id) this.#vacate(this.#players.get(id)!.state)
+    h.state = createHeli(h.state.id, h.home, this.rules.heli, (h.state.life + 1) & 255)
+    h.emptyFor = h.sinceDamage = 0
+    h.lastHit = null
+  }
+
+  #stepHeliUpkeep(h: HeliEntry): void {
+    const s = h.state
+    if (this.phase !== 'ended') {
+      if (!s.alive) {
+        if (--h.respawnIn <= 0) this.#resetHeli(h)
+      } else {
+        if (!s.crew[0]) {
+          const crash = stepHeli(s, NO_PILOT, {
+            collision: this.map.collision, rules: this.rules, frozen: false, flight: this.map.flight,
+          })
+          if (crash > 0) this.#damageHeli(h, crash, null, null, false)
+        }
+        const away = distance(s.pos, h.home.pos) > 4 || s.health < this.rules.heli.health
+        h.emptyFor = s.crew.some((id) => id) || !away ? 0 : h.emptyFor + 1
+        if (h.emptyFor > this.rules.heli.abandoned) this.#resetHeli(h)
+        if (++h.sinceDamage > HELI_REGEN_DELAY && this.tick % 4 === 0) {
+          h.state.health = Math.min(this.rules.heli.health, h.state.health + 1)
+        }
+      }
+    }
+    const { life, alive, pos, rot } = h.state
+    h.history.push({ tick: this.tick, life, alive, pos, rot })
+    if (h.history.length > MAX_REWIND + 2) h.history.shift()
+  }
+
+  #damageHeli(h: HeliEntry, amount: number, attacker: number | null, weapon: WeaponDef | null, splash: boolean): void {
+    const s = h.state
+    if (!s.alive || this.phase === 'ended') return
+    const damage = Math.max(1, Math.round(amount))
+    s.health = Math.max(0, s.health - damage)
+    h.sinceDamage = 0
+    if (attacker !== null && weapon) {
+      h.lastHit = { attacker, weapon, tick: this.tick }
+      this.#events.push({ type: 'hit', attacker, target: s.id, damage, headshot: false, splash })
+    }
+    if (s.health > 0) return
+    s.alive = false
+    h.respawnIn = this.rules.heli.respawn
+    this.#events.push({ type: 'wreck', heli: s.id, pos: s.pos })
+    const blame = h.lastHit && this.tick - h.lastHit.tick < CRASH_CREDIT ? h.lastHit : null
+    for (const id of [...s.crew]) if (id) this.#kill(id, blame?.attacker ?? null, blame?.weapon ?? null, false, true)
+  }
+
+  /** Where a helicopter was at an earlier tick, or null if it was a different one or a wreck. */
+  #craftAt(h: HeliEntry, at: number): Craft | null {
+    const after = h.history.findIndex((x) => x.tick >= at)
+    const b = after === -1 ? h.history.at(-1) : h.history[after]
+    const a = after > 0 ? h.history[after - 1]! : b
+    if (!a || !b || !b.alive || b.life !== h.state.life) return null
+    const t = a.life === b.life && b.tick > a.tick ? Math.min(1, (at - a.tick) / (b.tick - a.tick)) : 1
+    return { pos: lerp(a.pos, b.pos, t), rot: mixQuat(a.rot, b.rot, t) }
+  }
+
   /** Living enemies where they were at an earlier (possibly fractional) tick. */
   #rewound(shooter: number, at: number): Target[] {
     const targets: Target[] = []
     for (const e of this.#players.values()) {
       const p = e.state
-      if (p.id === shooter || !p.alive) continue
+      if (p.id === shooter || !p.alive || p.vehicle) continue
       const after = e.history.findIndex((h) => h.tick >= at)
       const b = after === -1 ? e.history.at(-1) : e.history[after]
       const a = after > 0 ? e.history[after - 1]! : b
@@ -284,13 +420,18 @@ export class Game {
         yaw: a.yaw + angleBetween(a.yaw, b.yaw) * t, pitch: a.pitch + (b.pitch - a.pitch) * t,
       })
     }
+    for (const h of this.#helis) {
+      const craft = h.state.alive ? this.#craftAt(h, at) : null
+      if (craft) targets.push({ id: h.state.id, crew: h.state.crew, ...craft })
+    }
     return targets
   }
 
   #stepFlights(): void {
     if (this.phase === 'ended') this.#flights.length = 0
     if (this.#flights.length === 0) return
-    const targets = this.players.filter((p) => p.alive)
+    // People aboard are protected by the hull: shoot the helicopter down to get them.
+    const targets: Target[] = [...this.players.filter((p) => p.alive && !p.vehicle), ...this.helis.filter((h) => h.alive)]
     const flying = this.#flights
     let kept = 0
     for (const f of flying) {
@@ -304,6 +445,8 @@ export class Game {
     const hit = sweepTargets(f, Math.min(age, f.endAge), targets)
     if (hit) {
       this.#impacts.push({ tick: this.tick, shooter: f.shooter, seq: f.seq, age: hit.age, target: hit.id })
+      const heli = isHeliId(hit.id) ? this.#heli(hit.id) : undefined
+      if (heli) this.#damageHeli(heli, f.weapon.damage * f.weapon.vsVehicle, f.shooter, f.weapon, false)
       const damage = f.weapon.damage * (hit.headshot ? f.weapon.headshotMultiplier : 1)
       this.#damage(hit.id, damage, f.shooter, f.weapon, hit.headshot && f.weapon.headshotMultiplier > 1, false)
     } else if (age < f.endAge) {
@@ -328,11 +471,16 @@ export class Game {
       }
     }
     for (const p of this.players) {
-      if (!p.alive || p.id === direct || p.id === f.shooter) continue
+      if (!p.alive || p.vehicle || p.id === direct || p.id === f.shooter) continue
       const toMiddle = sub(add(p.pos, vec(0, heightOf(p) / 2, 0)), pos)
       const d = distance(toMiddle, vec())
       if (d >= splash.radius || this.map.collision.raycast(pos, toMiddle)) continue
       this.#damage(p.id, splash.damage * (1 - d / splash.radius), f.shooter, f.weapon, false, true)
+    }
+    for (const h of this.#helis) {
+      const gap = blastGap(h.state, pos)
+      if (h.state.id === direct || h.state.crew.includes(f.shooter) || gap >= splash.radius) continue
+      this.#damageHeli(h, splash.damage * (1 - gap / splash.radius) * f.weapon.vsVehicle, f.shooter, f.weapon, true)
     }
   }
 
@@ -348,15 +496,16 @@ export class Game {
     if (e.state.health === 0) this.#kill(targetId, attacker, weapon, headshot)
   }
 
-  #kill(victimId: number, killerId: number | null, weapon: WeaponDef | null, headshot: boolean): void {
+  #kill(victimId: number, killerId: number | null, weapon: WeaponDef | null, headshot: boolean, crashed = false): void {
     const victim = this.#players.get(victimId)!
     const killer = killerId === null || killerId === victimId ? undefined : this.#players.get(killerId)
+    this.#vacate(victim.state)
     victim.state.alive = false
     victim.state.health = 0
     victim.deaths++
     victim.respawnIn = this.rules.respawnDelay
     this.#deaths.push({ tick: this.tick, pos: victim.state.pos })
-    this.#events.push({ type: 'kill', killer: killer ? killerId : null, victim: victimId, weapon: weapon?.id ?? null, headshot })
+    this.#events.push({ type: 'kill', killer: killer ? killerId : null, victim: victimId, weapon: weapon?.id ?? (crashed ? 'crash' : null), headshot })
     this.#scoresDirty = true
     if (this.phase !== 'playing') return
 
@@ -365,7 +514,7 @@ export class Game {
     killer.kills++
     if (this.rules.freeWeapons) return
     // Only the current weapon promotes: no skipping tiers with a double kill or a late rocket.
-    if (weapon !== weaponOf(killer.state, this.rules)) return
+    if (weapon !== this.rules.ladder[killer.state.tier]) return
     if (++killer.tierKills < this.rules.killsPerTier) return
     if (killer.state.tier === this.rules.ladder.length - 1) this.#setPhase('ended', killerId)
     else this.#setTier(killer, killer.state.tier + 1)

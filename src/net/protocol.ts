@@ -1,10 +1,11 @@
 import type { GameEvent, Impact, Phase, Score, Shot } from '../sim/game.ts'
 import type { Command, PlayerState } from '../sim/player.ts'
-import type { Rules } from '../sim/rules.ts'
-import type { Vec3 } from '../sim/vec.ts'
+import type { HeliState } from '../sim/heli.ts'
+import { type Rules, arsenal } from '../sim/rules.ts'
+import type { Quat, Vec3 } from '../sim/vec.ts'
 
 /** Bump on any incompatible change: mismatched builds are refused on join. */
-export const PROTOCOL_VERSION = 4
+export const PROTOCOL_VERSION = 5
 
 export type ClientMessage = { type: 'hello'; version: number; name: string } | { type: 'ready' }
 export type RejectReason = 'full' | 'version' | 'timeout'
@@ -21,6 +22,7 @@ export interface Snapshot {
   phase: Phase
   timer: number
   players: PlayerState[]
+  helis: HeliState[]
   shots: readonly Shot[]
   impacts: readonly Impact[]
 }
@@ -49,6 +51,7 @@ class Writer {
   f32(v: number): void { const at = this.#need(4); this.#view.setFloat32(at, v) }
   f64(v: number): void { const at = this.#need(8); this.#view.setFloat64(at, v) }
   vec(v: Vec3): void { this.f32(v.x); this.f32(v.y); this.f32(v.z) }
+  quat(q: Quat): void { this.f32(q.x); this.f32(q.y); this.f32(q.z); this.f32(q.w) }
   finish(): ArrayBuffer { return this.#view.buffer.slice(0, this.#at) as ArrayBuffer }
 }
 
@@ -62,6 +65,7 @@ class Reader {
   u32(): number { const v = this.#view.getUint32(this.#at); this.#at += 4; return v }
   f32(): number { const v = this.#view.getFloat32(this.#at); this.#at += 4; return v }
   f64(): number { const v = this.#view.getFloat64(this.#at); this.#at += 8; return v }
+  quat(): Quat { return { x: this.f32(), y: this.f32(), z: this.f32(), w: this.f32() } }
   vec(): Vec3 { return { x: this.f32(), y: this.f32(), z: this.f32() } }
 }
 
@@ -89,7 +93,7 @@ export function decodeCommands(data: ArrayBuffer): Command[] | null {
   return commands
 }
 
-const weaponIds = (rules: Rules): string[] => rules.ladder.map((w) => w.id)
+const weaponIds = (rules: Rules): string[] => arsenal(rules).map((w) => w.id)
 
 export function encodeSnapshot(s: Snapshot, rules: Rules): ArrayBuffer {
   const ids = weaponIds(rules)
@@ -98,11 +102,17 @@ export function encodeSnapshot(s: Snapshot, rules: Rules): ArrayBuffer {
   w.u8(s.players.length)
   for (const p of s.players) {
     w.u8(p.id)
-    w.u8(+p.alive | (+p.onGround << 1) | (+p.crouched << 2) | (+p.jumpHeld << 3) | (+p.triggerHeld << 4))
+    w.u8(+p.alive | (+p.onGround << 1) | (+p.crouched << 2) | (+p.jumpHeld << 3) | (+p.triggerHeld << 4) | (p.seat << 5))
     w.u8(p.life); w.vec(p.pos); w.vec(p.vel); w.f32(p.yaw); w.f32(p.pitch)
     w.u16(p.health); w.u8(p.tier); w.u8(p.ammo)
     rules.ladder.forEach((weapon, i) => w.u8(p.stowed[i] ?? weapon.magazine))
-    w.u16(p.cooldown); w.u16(p.reload); w.u16(p.protection)
+    w.u16(p.cooldown); w.u16(p.reload); w.u16(p.protection); w.u8(p.vehicle)
+  }
+  w.u8(s.helis.length)
+  for (const h of s.helis) {
+    w.u8(h.id); w.u8(+h.alive | (+h.onGround << 1)); w.u8(h.life)
+    w.vec(h.pos); w.vec(h.vel); w.quat(h.rot); w.vec(h.spin); w.f32(h.lift); w.u16(h.health)
+    for (const v of [...h.crew, ...h.ammo]) w.u8(v)
   }
   w.u8(Math.min(255, s.shots.length))
   for (const x of s.shots.slice(0, 255)) {
@@ -136,9 +146,17 @@ export function decodeSnapshot(data: ArrayBuffer, rules: Rules): Snapshot | null
         return {
           id, life: r.u8(), pos: r.vec(), vel: r.vec(), yaw: r.f32(), pitch: r.f32(),
           health: r.u16(), tier: r.u8(), ammo: r.u8(), stowed: rules.ladder.map(() => r.u8()),
-          cooldown: r.u16(), reload: r.u16(), protection: r.u16(),
+          cooldown: r.u16(), reload: r.u16(), protection: r.u16(), vehicle: r.u8(),
           alive: !!(flags & 1), onGround: !!(flags & 2), crouched: !!(flags & 4),
-          jumpHeld: !!(flags & 8), triggerHeld: !!(flags & 16),
+          jumpHeld: !!(flags & 8), triggerHeld: !!(flags & 16), seat: (flags >> 5) & 1,
+        }
+      }),
+      helis: list(r, () => {
+        const id = r.u8()
+        const flags = r.u8()
+        return {
+          id, alive: !!(flags & 1), onGround: !!(flags & 2), life: r.u8(), pos: r.vec(), vel: r.vec(), rot: r.quat(), spin: r.vec(),
+          lift: r.f32(), health: r.u16(), crew: [r.u8(), r.u8()], ammo: [r.u8(), r.u8()],
         }
       }),
       shots: list(r, () => ({

@@ -5,19 +5,24 @@ import { HostSession } from '../src/net/host.ts'
 import { decodeCommands, decodeSnapshot, encodeCommands } from '../src/net/protocol.ts'
 import { Button } from '../src/sim/player.ts'
 import { DEFAULT_RULES } from '../src/sim/rules.ts'
-import { distance, vec } from '../src/sim/vec.ts'
+import { type Vec3, distance, vec } from '../src/sim/vec.ts'
+import { SANDBOX } from '../src/map/sandbox.ts'
+import type { GameMap } from '../src/sim/map.ts'
 import { box, seeded, testMap } from './fixtures.ts'
 
 /** Host and clients on a fake clock, over links with latency, jitter and loss. */
 class Lab {
   now = 0
-  map = testMap([box(-8, 0, -8, -4, 0.4, -4), box(3, 0, 3, 5, 3, 9)])
+  map: GameMap = testMap([box(-8, 0, -8, -4, 0.4, -4), box(3, 0, 3, 5, 3, 9)])
   host: HostSession
   clients: ClientSession[] = []
   #mail: { at: number; order: number; deliver: () => void }[] = []
   #order = 0
   #rand = seeded(42)
-  constructor(rules = DEFAULT_RULES) { this.host = new HostSession(this.map, rules) }
+  constructor(rules = DEFAULT_RULES, map?: GameMap) {
+    if (map) this.map = map
+    this.host = new HostSession(this.map, rules)
+  }
 
   join(name: string, { latency = 0, jitter = 0, loss = 0 } = {}) {
     let lastReliable = 0
@@ -181,6 +186,59 @@ test('rocket jumps are predicted exactly, with no rubber-banding', async () => {
   // At about 17 m/s a tick covers 0.28 m; a correction of the whole push would be far more.
   expect(worst).toBeLessThan(0.6)
   expect(client.view(lab.now).self!.pos).toEqual(lab.host.game.player(client.id!)!.pos)
+})
+
+test('a pilot with lag flies exactly what the host flies, and the gunner sees it smoothly', async () => {
+  const lab = new Lab({ ...DEFAULT_RULES, freeWeapons: true }, SANDBOX)
+  const pilot = lab.join('Pilot', { latency: 70 }).client
+  const gunner = lab.join('Gunner', { latency: 50 }).client
+  await lab.run(2000)
+  const beside = (id: number, x: number) => { lab.host.game.player(id)!.pos = vec(x, 0.001, 0) }
+  beside(pilot.id!, -16.5)
+  beside(gunner.id!, -11.5)
+  await lab.run(500)
+  pilot.input = { buttons: Button.Use, yaw: 2.9, pitch: 0 }
+  await lab.run(200)
+  gunner.input = { buttons: Button.Use, yaw: 0, pitch: 0 }
+  await lab.run(400)
+  expect(lab.host.game.helis[0]!.crew).toEqual([pilot.id, gunner.id])
+  gunner.input = { buttons: 0, yaw: 0, pitch: -0.3 }
+  let t = 0
+  const jumps = { pilot: 0, gunner: 0 }
+  const last: Record<string, { x: number; y: number; z: number }> = {}
+  const heliOf = (c: ClientSession) => c.view(lab.now).helis[0]!
+  pilot.input = () => {
+    const s = t++ / 60
+    const fire = s > 3 ? Button.Fire : 0
+    return { buttons: Button.Stick | fire | (s % 4 < 2.5 ? Button.Forward : 0) | (s % 5 < 1 ? Button.Left : 0), yaw: Math.sin(s * 2) * 0.4, pitch: Math.cos(s * 2.6) * 0.4 }
+  }
+  await lab.run(9000, () => {
+    for (const [name, c] of [['pilot', pilot], ['gunner', gunner]] as const) {
+      const { pos } = heliOf(c)
+      if (last[name]) jumps[name] = Math.max(jumps[name], distance(pos, last[name]))
+      last[name] = pos
+    }
+  })
+  expect(t).toBeGreaterThan(500)
+  expect(lab.host.game.helis[0]!.pos.y).toBeGreaterThan(5)
+  console.log('largest movement in 4 ms:', jumps)
+  // At 35 m/s, 4 ms is 0.14 m. Corrections would show up as more.
+  expect(jumps.pilot).toBeLessThan(0.3)
+  expect(jumps.gunner).toBeLessThan(0.6)
+  // Drop the pilot's input so both settle on the same command, then compare everything.
+  pilot.input = { buttons: Button.Stick, yaw: 0, pitch: 0 }
+  await lab.run(30)
+  const seen: Vec3[] = []
+  const truth: Vec3[] = []
+  // The pilot sees each position before the host reaches it, so look for each one in the host's record.
+  // Record every one it sets, because it sometimes runs two commands in a row.
+  const flown = lab.host.game.helis[0]!
+  let current = flown.pos
+  Object.defineProperty(flown, 'pos', { enumerable: true, get: () => current, set: (p: Vec3) => { current = p; truth.push(p) } })
+  await lab.run(1500, () => { seen.push(pilot.view(lab.now + 1e6).helis[0]!.pos) })
+  const gap = Math.max(...seen.slice(0, 200).map((s) => Math.min(...truth.map((p) => distance(p, s)))))
+  console.log('largest gap between pilot and host:', gap, 'm')
+  expect(gap).toBeLessThan(1e-5)
 })
 
 test('full rooms, version mismatches and silent players are turned away', async () => {

@@ -43,6 +43,9 @@ Hosting alone works: you can walk around and shoot while waiting for a second pl
   his mouth, and reloading feeds a rocket into it.
 - All models are built in code with three.js. There are no model or texture files.
 - Rocket jumping works like TF2's Soldier: low self-damage, strong push, more in the air and when crouched.
+- The helicopter seats a pilot and one gunner, flies Battlefield style (it never levels itself), and is a giant nigiri
+  with chopstick rotors and a soy sauce fish tail. The rocket pods are the friend from the launcher, one on each side,
+  with rockets leaving his mouth and the same hand-feeding reload.
 - The mall is based on one photo of the Tangram mall atrium in Flushing, taken from the second floor. The stairs,
   escalators, pop-up shop, dragons and floor pattern come from it. The upstairs, shops and size are guesses.
 
@@ -55,6 +58,8 @@ Hosting alone works: you can walk around and shoot while waiting for a second pl
 | Movement and firing (shared by host and client) | `src/sim/player.ts` |
 | Rocket jump push | `src/sim/blast.ts` |
 | Hitboxes | `src/sim/body.ts` |
+| Helicopter flight, seats, hitbox | `src/sim/heli.ts` (numbers in `heli` in `src/sim/rules.ts`) |
+| Helicopter model | `src/render/heli.ts` |
 | Client prediction, smoothing | `src/net/client.ts` |
 | Wire format | `src/net/protocol.ts` |
 | Map layouts, map list | `src/map/`, `src/map/index.ts` |
@@ -72,11 +77,15 @@ Hosting alone works: you can walk around and shoot while waiting for a second pl
 
 ## Traps
 
-- **Prediction must match exactly.** `stepPlayer` and `applySelfBlast` run on both the host and the owning client. They
+- **Prediction must match exactly.** `stepPlayer`, `ride` and `applySelfBlast` run on both the host and the owning client. They
   must depend only on the player's state, the command, the map and the rules: no randomness, clocks or other players.
   Values are rounded to float32 because that is what the network carries.
 - **Bump `PROTOCOL_VERSION`** when published builds would no longer understand each other.
-- **Read `Controls.buttons` only from the game tick.** Reading releases tapped keys, so reading it elsewhere loses clicks.
+- **Call `Controls.sample()` only from the game tick.** It releases tapped keys and uses up mouse movement, so calling it
+  elsewhere loses input.
+- **Boarding is decided by the host**, not predicted, because two people can want the same seat. A pilot's commands carry
+  a stick position instead of a view direction, marked by `Button.Stick`, so commands sent around the switch are safe.
+- Players and helicopters share one id space on the network: players up to 200, helicopters from 240.
 - **The model and hitbox share the numbers in `body.ts`.** `tests/hitbox.test.ts` fires rays at the real mesh to compare
   them. Leg hitboxes do not swing with the walk animation.
 - Collision has boxes and upright convex prisms only. Slopes are steps of at most 0.45 m, and nothing moves.
@@ -97,6 +106,7 @@ who puts the tab in the background. Some networks block direct connections, and 
 
 Known limits: if the host leaves, the match ends (if their browser closes abruptly, others wait up to 10 seconds).
 Enemy rockets do damage but don't push you.
+Helicopters pass through each other and through people on foot, and only maps with `helis` have them.
 
 Ideas the owner has not decided on: bots or a practice mode, more weapons, better hit feedback and sounds, a relay
 server, moving the match to another player when the host leaves, and more photos to improve the mall.

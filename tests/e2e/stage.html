@@ -3,6 +3,8 @@
   import { GameRenderer } from '/src/render/renderer.ts'
   import { DEFAULT_RULES as rules } from '/src/sim/rules.ts'
   import { createPlayer, equipTier } from '/src/sim/player.ts'
+  import * as THREE from 'three'
+  import { createHeli } from '/src/sim/heli.ts'
   import { lookDir, vec } from '/src/sim/vec.ts'
   const g = new GameRenderer(document.getElementById('c'), new URLSearchParams(location.search).get('map') ?? 'restaurant'); g.resize(innerWidth, innerHeight)
   const mk = (id, x, z, yaw, tier, y = 0, extra = {}) => { const p = { ...createPlayer(id), alive: true, onGround: true, health: 100, pos: vec(x, y, z), yaw }; equipTier(p, tier, rules); return Object.assign(p, { cooldown: 0 }, extra) }
@@ -10,8 +12,25 @@
     const self = mk(1, x, z, yaw, tier, y, extra)
     if (boom) g.onEvent({ type: 'impact', shooter: 1, weapon: rules.ladder[1], pos: vec(...boom), dir: vec(0, 0, -1), target: null })
     const projectiles = shots.map(([w, sx, sy, sz, a], i) => ({ weapon: rules.ladder[w], shooter: 9, seq: i, pos: vec(sx, sy, sz), dir: lookDir(a, 0), travelled: 12 + i }))
-    const view = { self, others: others.map((o) => mk(...o)), projectiles, phase: 'playing', secondsLeft: 100 }
+    const view = { self, others: others.map((o) => mk(...o)), helis: [], projectiles, phase: 'playing', secondsLeft: 100 }
     for (let i = 0; i < (boom ? 5 : 40); i++) g.render(view, rules, { yaw, pitch }, 0.02)
+    return g.renderer.info.render.calls
+  }
+  // Show helicopters: each is [x, y, z, yaw, roll, pitch, options]. `seat` puts the camera aboard the first one.
+  window.fly = ({ helis = [], at = [0, 0, 0, 0, 0], seat = null, others = [], shots = [], cockpit = false, look = { yaw: 0, pitch: 0 }, ammo = 8, reload = 0 }) => {
+    g.cockpit = cockpit
+    const states = helis.map(([x, y, z, yaw, roll = 0, pitch = 0, extra = {}], i) => {
+      const h = createHeli(240 + i, { pos: vec(x, y - 1.36, z), yaw }, rules.heli)
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, -roll, 'YXZ'))
+      return Object.assign(h, { rot: { x: q.x, y: q.y, z: q.z, w: q.w }, lift: 1 }, extra)
+    })
+    const [x, y, z, yaw, pitch] = at
+    const self = mk(1, x, z, yaw, 0, y)
+    if (seat !== null) Object.assign(self, { vehicle: 240, seat, ammo: seat ? 60 : ammo, reload })
+    const crew = others.map(([id, vehicle, s, extra = {}]) => Object.assign(mk(id, 0, 0, 0, 0), { vehicle, seat: s, ammo: 8 }, extra))
+    const projectiles = shots.map(([w, sx, sy, sz, a, p = 0], i) => ({ weapon: rules.heli.weapons[w], shooter: 9, seq: i, pos: vec(sx, sy, sz), dir: lookDir(a, p), travelled: 12 + i }))
+    const view = { self, others: crew, helis: states, projectiles, phase: 'playing', secondsLeft: 100 }
+    for (let i = 0; i < 60; i++) g.render(view, rules, seat === null ? { yaw, pitch } : look, 0.02)
     return g.renderer.info.render.calls
   }
   window.triangles = () => { let n = 0; g.scene.traverse((o) => { if (o.isMesh && !o.isInstancedMesh) n += (o.geometry.index ?? o.geometry.attributes.position).count / 3 }); return Math.round(n) }

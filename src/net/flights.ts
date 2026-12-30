@@ -1,6 +1,6 @@
 import type { CollisionWorld } from '../sim/collision.ts'
 import { type Flight, launch, positionAt } from '../sim/projectiles.ts'
-import { DT, type Rules, type WeaponDef } from '../sim/rules.ts'
+import { DT, type Rules, type WeaponDef, arsenal } from '../sim/rules.ts'
 import type { Vec3 } from '../sim/vec.ts'
 import type { Snapshot } from './protocol.ts'
 
@@ -50,7 +50,7 @@ export class FlightTracker {
 
   receive(world: CollisionWorld, rules: Rules, snap: Snapshot, handled: number, self: number): void {
     for (const s of snap.shots) {
-      const weapon = rules.ladder.find((w) => w.id === s.weapon)
+      const weapon = arsenal(rules).find((w) => w.id === s.weapon)
       if (s.tick <= handled || s.shooter === self || !weapon) continue
       const f = launch(world, weapon, s.shooter, s.seq, s.origin, s.yaw, s.pitch, s.tick - s.lag)
       this.#flights.push({ ...f, local: false, reveal: s.tick, announced: false, target: null })

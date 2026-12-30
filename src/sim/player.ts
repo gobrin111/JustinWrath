@@ -7,6 +7,10 @@ export const Button = {
   Crouch: 32, Sprint: 64, Fire: 128, Reload: 256,
   /** With free weapon choice: the first weapon on the ladder. Each later weapon is the next bit up. */
   Weapon1: 512, Weapon2: 1024,
+  /** Get in or out of a vehicle. */
+  Use: 2048,
+  /** This command's yaw and pitch are a pilot's stick (-1 to 1: roll right, nose up), not a view direction. */
+  Stick: 4096,
 } as const
 
 /** One tick of player input. */
@@ -39,6 +43,9 @@ export interface PlayerState {
   cooldown: number
   reload: number
   protection: number
+  /** Id of the helicopter they are in, or 0. Then `seat` says where, and ammo belongs to that seat's weapon. */
+  vehicle: number
+  seat: number
   /** Changes on each spawn (mod 256), so teleports are never interpolated. */
   life: number
 }
@@ -59,14 +66,14 @@ const WALKABLE = 0.7
 export const heightOf = (p: { crouched: boolean }): number => (p.crouched ? CROUCH_HEIGHT : STAND_HEIGHT)
 export const eyeOf = (p: { pos: Vec3; crouched: boolean }): Vec3 =>
   add(p.pos, vec(0, heightOf(p) - EYE_BELOW_TOP, 0))
-export const weaponOf = (p: { tier: number }, rules: Rules): WeaponDef =>
-  rules.ladder[Math.min(p.tier, rules.ladder.length - 1)]!
+export const weaponOf = (p: { tier: number; vehicle: number; seat: number }, rules: Rules): WeaponDef =>
+  p.vehicle ? rules.heli.weapons[p.seat]! : rules.ladder[Math.min(p.tier, rules.ladder.length - 1)]!
 
 export function createPlayer(id: number): PlayerState {
   return {
     id, pos: vec(), vel: vec(), yaw: 0, pitch: 0, alive: false, onGround: false, crouched: false,
     jumpHeld: false, triggerHeld: false, health: 0, tier: 0, ammo: 0, stowed: [], cooldown: 0,
-    reload: 0, protection: 0, life: 0,
+    reload: 0, protection: 0, vehicle: 0, seat: 0, life: 0,
   }
 }
 
@@ -91,13 +98,15 @@ function pickWeapon(p: PlayerState, buttons: number, rules: Rules): void {
 }
 
 /**
- * Advance one player by one command. Runs identically on the host and on the owning
+ * Advance one player on foot by one command (see ride in heli.ts for the rest). Runs identically on the host and on the owning
  * client, and rounds to float32 (the wire precision) so that prediction matches exactly.
  * Returns the weapon if it fired during this tick.
  */
 export function stepPlayer(p: PlayerState, cmd: Command, ctx: StepContext): WeaponDef | null {
-  p.yaw = cmd.yaw
-  p.pitch = cmd.pitch
+  if (!(cmd.buttons & Button.Stick)) {
+    p.yaw = cmd.yaw
+    p.pitch = cmd.pitch
+  }
   if (ctx.frozen) return null
   // Also while dead, to choose what to come back with.
   pickWeapon(p, cmd.buttons, ctx.rules)
@@ -109,7 +118,7 @@ export function stepPlayer(p: PlayerState, cmd: Command, ctx: StepContext): Weap
   return fired
 }
 
-function stepWeapons(p: PlayerState, buttons: number, rules: Rules): WeaponDef | null {
+export function stepWeapons(p: PlayerState, buttons: number, rules: Rules): WeaponDef | null {
   const weapon = weaponOf(p, rules)
   if (p.cooldown > 0) p.cooldown--
   if (p.reload > 0 && --p.reload === 0) p.ammo = weapon.magazine

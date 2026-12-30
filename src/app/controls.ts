@@ -1,3 +1,4 @@
+import type { Input } from '../net/client.ts'
 import { Button } from '../sim/player.ts'
 
 const KEYS: Record<string, number> = {
@@ -5,10 +6,14 @@ const KEYS: Record<string, number> = {
   KeyA: Button.Left, ArrowLeft: Button.Left, KeyD: Button.Right, ArrowRight: Button.Right,
   // Not Ctrl: Ctrl+W would close the tab.
   Space: Button.Jump, KeyC: Button.Crouch, ShiftLeft: Button.Sprint, KeyR: Button.Reload,
-  Digit1: Button.Weapon1, Digit2: Button.Weapon2,
+  Digit1: Button.Weapon1, Digit2: Button.Weapon2, KeyE: Button.Use,
 }
 const MOUSE = 'Mouse'
 const MAX_PITCH = 1.55
+/** Mouse movement, in radians, that holds the stick fully over for one tick. Matches how fast a helicopter turns. */
+const FULL_STICK = { roll: 2.2 / 60, pitch: 1.6 / 60 }
+/** A big flick is flown out over the following moments, up to this much. */
+const MAX_FLICK = 0.5
 
 /** Keyboard and mouse state while the pointer is locked to the canvas. */
 export class Controls {
@@ -16,6 +21,12 @@ export class Controls {
   pitch = 0
   sensitivity = 1
   scoresHeld = false
+  /** While piloting, the mouse moves the stick instead of the view. */
+  flying = false
+  /** Mouse forward puts the nose down. */
+  invert = false
+  onCameraKey = (): void => {}
+  #stick = { roll: 0, pitch: 0 }
   /** A key let go before any game tick read it stays down until one has, so quick taps always count. */
   #held = new Map<string, { read: boolean; released: boolean }>()
   #canvas: HTMLCanvasElement
@@ -25,6 +36,7 @@ export class Controls {
     addEventListener('keydown', (e) => {
       if (!this.locked) return
       if (e.code === 'Tab') this.scoresHeld = true
+      else if (e.code === 'KeyV') { if (!e.repeat) this.onCameraKey() }
       else if (!(e.code in KEYS)) return
       else if (!e.repeat) this.#press(e.code)
       e.preventDefault()
@@ -37,6 +49,12 @@ export class Controls {
     addEventListener('mouseup', (e) => { if (e.button === 0) this.#release(MOUSE) })
     addEventListener('mousemove', (e) => {
       if (!this.locked) return
+      if (this.flying) {
+        const add = (v: number, by: number) => Math.max(-MAX_FLICK, Math.min(MAX_FLICK, v + by * 0.0026 * this.sensitivity))
+        this.#stick.roll = add(this.#stick.roll, e.movementX)
+        this.#stick.pitch = add(this.#stick.pitch, this.invert ? e.movementY : -e.movementY)
+        return
+      }
       this.yaw -= e.movementX * 0.0022 * this.sensitivity
       this.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, this.pitch - e.movementY * 0.0022 * this.sensitivity))
     })
@@ -52,8 +70,19 @@ export class Controls {
   /** Browsers refuse for about a second after Esc; the player can simply click again. */
   async lock(): Promise<void> { try { await this.#canvas.requestPointerLock() } catch { /* still unlocked */ } }
 
-  /** For the game tick only: reading this is what lets go of keys that were tapped. */
-  get buttons(): number {
+  /** For the game tick only, once each: this uses up mouse movement and lets go of keys that were tapped. */
+  sample(): Input {
+    const buttons = this.#buttons()
+    if (!this.flying) return { buttons, yaw: this.yaw, pitch: this.pitch }
+    const take = (axis: 'roll' | 'pitch') => {
+      const part = Math.max(-1, Math.min(1, this.#stick[axis] / FULL_STICK[axis]))
+      this.#stick[axis] -= part * FULL_STICK[axis]
+      return part
+    }
+    return { buttons: buttons | Button.Stick, yaw: take('roll'), pitch: take('pitch') }
+  }
+
+  #buttons(): number {
     let bits = 0
     for (const [key, state] of this.#held) {
       bits |= key === MOUSE ? Button.Fire : KEYS[key]!
@@ -70,5 +99,5 @@ export class Controls {
     if (state.read) this.#held.delete(key)
     else state.released = true
   }
-  #clear(): void { this.#held.clear(); this.scoresHeld = false }
+  #clear(): void { this.#held.clear(); this.scoresHeld = false; this.#stick = { roll: 0, pitch: 0 } }
 }

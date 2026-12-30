@@ -3,6 +3,9 @@ import type { Vec3 } from './vec.ts'
 
 export interface SpawnPoint { pos: Vec3; yaw: number }
 
+/** Helicopters are blown back beyond these distances from the middle, and cannot climb past the ceiling. */
+export interface FlightLimits { x: number; z: number; ceiling: number }
+
 /** What a level must provide. `pos` values are at the player's feet; units are metres. */
 export interface GameMap {
   /** Sent to joining players so that they load the same map. */
@@ -11,6 +14,9 @@ export interface GameMap {
   spawns: readonly SpawnPoint[]
   /** Falling below this height kills the player. */
   killY: number
+  /** Where helicopters wait, if the map has any. */
+  helis?: readonly SpawnPoint[]
+  flight?: FlightLimits
 }
 
 export function validateMap(map: GameMap): void {

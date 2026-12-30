@@ -1,6 +1,7 @@
 # JustinWrath
 
-Peer-to-peer browser FPS: a free-for-all gun game for 2-8 players in a sushi restaurant or a mall.
+Peer-to-peer browser FPS: a free-for-all gun game for 2-8 players in a sushi restaurant, a mall or a wide-open sandbox
+with helicopters.
 
 New here? Read [context.md](context.md) first.
 
@@ -44,6 +45,12 @@ Every weapon fires real, dodgeable projectiles. They fly straight at a constant 
 
 Rockets push their shooter, as in TF2: jump, fire at your feet, and crouch for extra height. The push is scheduled in the
 shooter's own commands, so it is predicted exactly and feels instant (`src/sim/blast.ts`).
+
+## Helicopters
+
+`src/sim/heli.ts` has the flight physics, seats and hitbox. The pilot's commands move the helicopter, so it is predicted
+exactly like walking is. A gunner sees it as late as every other object, and the host takes that into account for their
+shots. Riders can't be hit themselves: shooting the helicopter down kills them. A map gets helicopters by listing `helis`.
 
 ## Changing things
 

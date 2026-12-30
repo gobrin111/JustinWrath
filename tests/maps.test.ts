@@ -23,7 +23,8 @@ for (const { name, map } of MAPS) {
   })
 
   test(`${name}: every spawn can be reached on foot from every other`, () => {
-    const cell = 0.3
+    // The sandbox is huge and has nothing to squeeze between.
+    const cell = map.id === 'sandbox' ? 2 : 0.3
     const levels = new Map<string, number[]>()
     const queue: [number, number, number][] = []
     /** Stand on whatever is here, going up or down by at most one step. */

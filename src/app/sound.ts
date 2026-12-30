@@ -5,6 +5,7 @@ export class Sound {
   #ctx: AudioContext | null = null
   #out!: GainNode
   #noise!: AudioBuffer
+  #rotors = new Map<number, { gain: GainNode; chop: OscillatorNode }>()
   #ear = { pos: { x: 0, y: 0, z: 0 } as Vec3, yaw: 0 }
 
   /** Browsers only allow sound after a click. */
@@ -23,9 +24,42 @@ export class Sound {
   listen(pos: Vec3, yaw: number): void { this.#ear = { pos, yaw } }
 
   shot(weapon: string, at?: Vec3): void {
-    if (weapon === 'ebi-launcher') { this.#tone(150, 45, 0.28, 0.7, at); this.#hiss(700, 0.3, 0.5, at) }
+    if (weapon.startsWith('ebi-')) { this.#tone(150, 45, 0.28, 0.7, at); this.#hiss(700, 0.3, 0.5, at) }
     else { this.#tone(620, 170, 0.08, 0.5, at); this.#hiss(2600, 0.05, 0.35, at) }
   }
+  /** Keeps a chopping rotor sound going. `power` is 0 when the engine is off. */
+  rotor(id: number, power: number, at: Vec3): void {
+    if (!this.#ctx) return
+    let r = this.#rotors.get(id)
+    if (!r) {
+      const source = this.#ctx.createBufferSource()
+      source.buffer = this.#noise
+      source.loop = true
+      const filter = this.#ctx.createBiquadFilter()
+      filter.frequency.value = 260
+      const blades = this.#ctx.createGain()
+      const chop = this.#ctx.createOscillator()
+      chop.type = 'sawtooth'
+      chop.frequency.value = 11
+      const depth = this.#ctx.createGain()
+      depth.gain.value = 0.6
+      chop.connect(depth).connect(blades.gain)
+      const gain = this.#ctx.createGain()
+      gain.gain.value = 0
+      source.connect(filter).connect(blades).connect(gain).connect(this.#out)
+      source.start()
+      chop.start()
+      r = { gain, chop }
+      this.#rotors.set(id, r)
+    }
+    const { pos } = this.#ear
+    const d = Math.hypot(at.x - pos.x, at.y - pos.y, at.z - pos.z)
+    const now = this.#ctx.currentTime
+    r.gain.gain.setTargetAtTime((Math.min(1.2, power) * 0.7) / (1 + d / 14), now, 0.08)
+    r.chop.frequency.setTargetAtTime(4 + Math.min(1.9, power) * 7, now, 0.1)
+  }
+  silence(): void { for (const r of this.#rotors.values()) r.gain.gain.value = 0 }
+
   impact(big: boolean, at: Vec3): void {
     if (big) { this.#tone(95, 28, 0.6, 1.1, at); this.#hiss(420, 0.65, 1.2, at) }
     else this.#tone(260, 90, 0.05, 0.25, at)

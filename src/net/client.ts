@@ -1,9 +1,10 @@
 import type { GameEvent, Phase, Score } from '../sim/game.ts'
 import { type SelfBlast, applySelfBlast, scheduleSelfBlast } from '../sim/blast.ts'
+import { type Craft, type HeliState, PILOT, aimOf, ride } from '../sim/heli.ts'
 import type { GameMap } from '../sim/map.ts'
-import { type Command, type PlayerState, eyeOf, stepPlayer } from '../sim/player.ts'
+import { type Command, type PlayerState, stepPlayer } from '../sim/player.ts'
 import { type Rules, type WeaponDef, TICK_RATE, ticks } from '../sim/rules.ts'
-import { type Vec3, add, angleBetween, length, lerp, scale, sub, vec } from '../sim/vec.ts'
+import { type Vec3, add, angleBetween, length, lerp, mixQuat, scale, sub, vec } from '../sim/vec.ts'
 import { FixedStep } from './clock.ts'
 import type { Connection } from './connection.ts'
 import { type FlightEvent, FlightTracker, type VisibleProjectile } from './flights.ts'
@@ -32,6 +33,7 @@ export interface Input { readonly buttons: number; readonly yaw: number; readonl
 export interface View {
   self: PlayerState | null
   others: PlayerState[]
+  helis: HeliState[]
   projectiles: VisibleProjectile[]
   phase: Phase
   secondsLeft: number
@@ -47,8 +49,8 @@ export class ClientSession {
   scores: Score[] = []
   /** Smoothed round trip in milliseconds, including host processing. */
   rtt = 0
-  /** Read on every tick. Assign new values, or once an object that stays up to date. */
-  input: Input = { buttons: 0, yaw: 0, pitch: 0 }
+  /** Read exactly once per tick. Assign new values, or a function that returns the current ones. */
+  input: Input | (() => Input) = { buttons: 0, yaw: 0, pitch: 0 }
 
   #conn: Connection
   #loadMap: (id: string) => GameMap | Promise<GameMap>
@@ -66,6 +68,10 @@ export class ClientSession {
   #steppedAt = 0
   /** Leftover prediction error, blended away so corrections don't pop. */
   #correction: Vec3 = vec()
+  /** The helicopter we are in. Only its pilot predicts where it goes; a gunner sees it like everyone else does. */
+  #heli: HeliState | null = null
+  #heliBefore: Craft | null = null
+  #heliCorrection: Vec3 = vec()
   /** Our own rockets that the host has not confirmed going off yet. */
   #blasts: SelfBlast[] = []
   #flights = new FlightTracker((event) => this.#emit(event))
@@ -99,18 +105,22 @@ export class ClientSession {
   view(now: number): View {
     const latest = this.#snapshots.at(-1)
     const base = { phase: this.phase, secondsLeft: (latest?.timer ?? 0) / TICK_RATE }
-    if (!latest) return { self: null, others: [], projectiles: [], ...base }
+    if (!latest) return { self: null, others: [], helis: [], projectiles: [], ...base }
     let self: PlayerState | null = null
-    if (this.#self) {
-      const t = Math.min(1, Math.max(0, (now - this.#steppedAt) * TICKS_PER_MS))
-      self = { ...this.#self, pos: add(lerp(this.#previousPos, this.#self.pos, t), this.#correction) }
-    }
+    const t = Math.min(1, Math.max(0, (now - this.#steppedAt) * TICKS_PER_MS))
+    if (this.#self) self = { ...this.#self, pos: add(lerp(this.#previousPos, this.#self.pos, t), this.#correction) }
     const at = this.#viewTick(now)
-    return { self, others: this.#interpolate(at), projectiles: this.#flights.visible(at, now * TICKS_PER_MS), ...base }
+    const helis = this.#interpolateHelis(at).map((h) => {
+      const mine = this.#heli
+      if (!mine || h.id !== mine.id || this.#self?.seat !== PILOT || !this.#self.vehicle) return h
+      const before = this.#heliBefore ?? mine
+      return { ...mine, pos: add(lerp(before.pos, mine.pos, t), this.#heliCorrection), rot: mixQuat(before.rot, mine.rot, t) }
+    })
+    return { self, others: this.#interpolate(at), helis, projectiles: this.#flights.visible(at, now * TICKS_PER_MS), ...base }
   }
 
   #step(due: number): void {
-    const { buttons, yaw, pitch } = this.input
+    const { buttons, yaw, pitch } = typeof this.input === 'function' ? this.input() : this.input
     const cmd: Command = {
       seq: ++this.#seq, buttons,
       yaw: Math.fround(yaw), pitch: Math.fround(Math.max(-1.57, Math.min(1.57, pitch))),
@@ -122,25 +132,32 @@ export class ClientSession {
     this.#conn.sendUnreliable(encodeCommands(this.#pending.slice(-REDUNDANT_COMMANDS).map((p) => p.cmd)))
 
     this.#correction = scale(this.#correction, 0.85)
+    this.#heliCorrection = scale(this.#heliCorrection, 0.85)
     if (!this.#self) return
     this.#previousPos = this.#self.pos
     this.#steppedAt = due
+    this.#heliBefore = this.#heli && { pos: this.#heli.pos, rot: this.#heli.rot }
     const weapon = this.#predict(this.#self, cmd)
     if (weapon) {
-      const { id, yaw, pitch } = this.#self
-      const flight = this.#flights.fireLocal(this.map!.collision, weapon, id, cmd.seq, eyeOf(this.#self), yaw, pitch, due * TICKS_PER_MS)
+      const { id, vehicle, seat } = this.#self
+      const craft = seat === PILOT ? this.#heli : this.#interpolateHelis(cmd.viewTick).find((h) => h.id === vehicle) ?? null
+      const { origin, yaw, pitch } = aimOf(this.#self, craft)
+      const flight = this.#flights.fireLocal(this.map!.collision, weapon, id, cmd.seq, origin, yaw, pitch, due * TICKS_PER_MS)
       const blast = scheduleSelfBlast(flight, this.#self)
       if (blast) this.#blasts.push(blast)
     }
   }
 
   #predict(p: PlayerState, cmd: Command): WeaponDef | null {
-    const { collision } = this.map!
+    const { collision, flight } = this.map!
     const frozen = this.#snapshots.at(-1)?.phase === 'ended'
     for (const b of this.#blasts) {
       if (!frozen && b.dueSeq === cmd.seq && b.life === p.life) applySelfBlast(p, b.pos, b.weapon, collision)
     }
-    return stepPlayer(p, cmd, { collision, rules: this.rules!, frozen })
+    const context = { collision, rules: this.rules!, frozen, flight }
+    if (!p.vehicle) return stepPlayer(p, cmd, context)
+    // Getting in and out is up to the host, because seats can be contested.
+    return this.#heli ? ride(p, this.#heli, cmd, context).fired : null
   }
 
   #onSnapshot(data: ArrayBuffer): void {
@@ -173,11 +190,23 @@ export class ClientSession {
   /** Take the host's word for our state, then replay the input it hasn't seen yet. */
   #reconcile(snap: Snapshot): void {
     const truth = snap.players.find((p) => p.id === this.id)
-    if (!truth) { this.#self = null; return }
+    if (!truth) { this.#self = this.#heli = null; return }
     const before = this.#self
+    const flown = this.#heli
+    const heli = snap.helis.find((h) => h.id === truth.vehicle)
+    this.#heli = heli ? structuredClone(heli) : null
     const next = structuredClone(truth)
     for (const { cmd } of this.#pending) this.#predict(next, cmd)
     this.#self = next
+    const drift = flown && this.#heli ? sub(flown.pos, this.#heli.pos) : vec()
+    if (flown && this.#heli && this.#heliBefore && flown.id === this.#heli.id && flown.life === this.#heli.life &&
+      before?.seat === next.seat && length(drift) < 5) {
+      this.#heliCorrection = add(this.#heliCorrection, drift)
+      this.#heliBefore = { ...this.#heliBefore, pos: sub(this.#heliBefore.pos, drift) }
+    } else {
+      this.#heliCorrection = vec()
+      this.#heliBefore = null
+    }
     const error = before ? sub(before.pos, next.pos) : vec()
     if (before && before.life === next.life && length(error) < 3) {
       this.#correction = add(this.#correction, error)
@@ -192,12 +221,26 @@ export class ClientSession {
     return Math.max(0, now * TICKS_PER_MS + (this.#tickOffset ?? 0) - INTERPOLATION_TICKS)
   }
 
-  #interpolate(at: number): PlayerState[] {
+  /** The snapshots on either side of a moment, and how far it is between them. */
+  #around(at: number): { a: Snapshot; b: Snapshot; t: number } {
     let i = this.#snapshots.findIndex((s) => s.tick >= at)
     if (i === -1) i = this.#snapshots.length - 1
     const b = this.#snapshots[i]!
     const a = this.#snapshots[Math.max(0, i - 1)]!
-    const t = b.tick > a.tick ? Math.min(1, Math.max(0, (at - a.tick) / (b.tick - a.tick))) : 1
+    return { a, b, t: b.tick > a.tick ? Math.min(1, Math.max(0, (at - a.tick) / (b.tick - a.tick))) : 1 }
+  }
+
+  #interpolateHelis(at: number): HeliState[] {
+    const { a, b, t } = this.#around(at)
+    return b.helis.map((h) => {
+      const from = a.helis.find((o) => o.id === h.id)
+      if (!from || from.life !== h.life) return h
+      return { ...h, pos: lerp(from.pos, h.pos, t), rot: mixQuat(from.rot, h.rot, t), lift: from.lift + (h.lift - from.lift) * t }
+    })
+  }
+
+  #interpolate(at: number): PlayerState[] {
+    const { a, b, t } = this.#around(at)
     return b.players.filter((p) => p.id !== this.id).map((p) => {
       const from = a.players.find((o) => o.id === p.id)
       if (!from || from.life !== p.life) return p

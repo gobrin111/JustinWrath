@@ -30,7 +30,8 @@ export interface SelfBlast {
 export const blastPosition = (f: Flight, age: number): Vec3 => positionAt(f, Math.max(0, age - 0.2))
 
 export function scheduleSelfBlast(f: Flight, shooter: PlayerState): SelfBlast | null {
-  if (!f.weapon.splash) return null
+  // Only weapons that affect their own shooter need it.
+  if (!f.weapon.splash?.selfKnockback) return null
   return {
     seq: f.seq, dueSeq: f.seq + Math.max(1, Math.ceil(f.endAge)), life: shooter.life,
     pos: blastPosition(f, f.endAge), weapon: f.weapon,
@@ -40,7 +41,7 @@ export function scheduleSelfBlast(f: Flight, shooter: PlayerState): SelfBlast | 
 /** Push the shooter away from their own blast. Returns the damage it does to them. */
 export function applySelfBlast(p: PlayerState, pos: Vec3, weapon: WeaponDef, world: CollisionWorld): number {
   const { splash } = weapon
-  if (!splash || !p.alive) return 0
+  if (!splash || !p.alive || p.vehicle) return 0
   const away = sub(add(p.pos, vec(0, heightOf(p) / 2, 0)), pos)
   const d = length(away)
   if (d >= splash.radius || world.raycast(pos, away)) return 0

@@ -33,6 +33,7 @@
     <div id="top"><span id="clock"></span><span id="leader"></span></div>
     <div id="feed"></div>
     <div id="banner"></div>
+    <div id="prompt"></div>
     <div id="vitals">
       <div class="bar"><i id="health-trail"></i><i id="health-fill"></i></div>
       <b id="health"></b>
@@ -49,6 +50,8 @@
     <h2>Click to play</h2>
     <p>Invite friends: <code id="link"></code> <button id="copy">Copy link</button></p>
     <label>Mouse speed <input id="sensitivity" type="range" min="0.2" max="3" step="0.05"></label>
+    <label><input id="invert" type="checkbox"> Invert flying: mouse forward puts the nose down</label>
+    <p class="keys">Helicopter: E in / out · W S up / down · Mouse tilt · A D turn · Click fire · 1 / 2 seats · V camera</p>
     <button id="leave">Leave match</button>
   </div>
   <script type="module" src="/src/app/main.ts"></script>

@@ -1,5 +1,6 @@
 import { type Pose, sweepBody } from './body.ts'
 import type { CollisionWorld } from './collision.ts'
+import { type Craft, HELI_REACH, sweepHeli } from './heli.ts'
 import { heightOf } from './player.ts'
 import { DT, type WeaponDef } from './rules.ts'
 import { type Vec3, addScaled, lookDir, scale } from './vec.ts'
@@ -24,7 +25,9 @@ export interface Flight {
   endAge: number
 }
 
-export interface Target extends Pose { id: number }
+export interface PlayerTarget extends Pose { id: number }
+export interface HeliTarget extends Craft { id: number; crew: readonly number[] }
+export type Target = PlayerTarget | HeliTarget
 export interface TargetHit { id: number; age: number; headshot: boolean }
 
 export function launch(
@@ -48,7 +51,9 @@ export function sweepTargets(f: Flight, toAge: number, targets: readonly Target[
   let best: TargetHit | null = null
   for (const t of targets) {
     if (t.id === f.shooter) continue
-    const height = heightOf(t)
+    const craft = 'rot' in t ? t : null
+    if (craft?.crew.includes(f.shooter)) continue
+    const height = craft ? 0 : heightOf(t as PlayerTarget)
     // Cheap rejection without allocating: most projectiles are nowhere near most players.
     const mx = t.pos.x - f.origin.x
     const my = t.pos.y + height / 2 - f.origin.y
@@ -58,14 +63,17 @@ export function sweepTargets(f: Flight, toAge: number, targets: readonly Target[
     const dy = my - f.dir.y * along
     const dz = mz - f.dir.z * along
     // Generous: tall enough for a tilted head, wide enough for outstretched arms.
-    const reach = height / 2 + 0.5 + f.weapon.radius
+    const reach = (craft ? HELI_REACH : height / 2 + 0.5) + f.weapon.radius
     if (dx * dx + dy * dy + dz * dz > reach * reach) continue
 
-    const hit = sweepBody(addScaled(f.origin, f.dir, near), scale(f.dir, far - near), f.weapon.radius, t)
-    if (!hit) continue
-    const age = f.age + (toAge - f.age) * hit.t
+    const from = addScaled(f.origin, f.dir, near)
+    const path = scale(f.dir, far - near)
+    const body = craft ? null : sweepBody(from, path, f.weapon.radius, t as PlayerTarget)
+    const at = craft ? sweepHeli(from, path, f.weapon.radius, craft) : body?.t ?? null
+    if (at === null) continue
+    const age = f.age + (toAge - f.age) * at
     if (best && best.age <= age) continue
-    best = { id: t.id, age, headshot: hit.head }
+    best = { id: t.id, age, headshot: body?.head ?? false }
   }
   return best
 }

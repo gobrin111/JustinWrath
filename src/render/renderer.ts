@@ -1,28 +1,35 @@
 import * as THREE from 'three'
 import type { ClientEvent, View } from '../net/client.ts'
 import type { VisibleProjectile } from '../net/flights.ts'
+import { GUN, GUNNER, type HeliState, PILOT, pilotFocus } from '../sim/heli.ts'
 import { type PlayerState, eyeOf, weaponOf } from '../sim/player.ts'
 import type { Rules, WeaponDef } from '../sim/rules.ts'
 import { Effects } from './effects.ts'
 import { Chef, type WeaponModel, createWeapon, material, playerColor, projectileGeometry } from './models.ts'
+import { HeliModel, SEATS } from './heli.ts'
 import { reloadTurn } from './launcher.ts'
 import { createMall } from './mall.ts'
 import { createRestaurant } from './restaurant.ts'
+import { createSandbox } from './sandbox.ts'
 
 const FOV = 80
 /** `bounce` is the light coming back up off the floor, which is what lights ceilings. */
-const LEVELS: Record<string, { create: () => THREE.Group; bounce: number; ambient: number }> = {
+const LEVELS: Record<string, { create: () => THREE.Group; bounce: number; ambient: number; sky?: number; far?: number }> = {
   mall: { create: createMall, bounce: 0xcfc6bb, ambient: 2.5 },
   restaurant: { create: createRestaurant, bounce: 0x9a7a62, ambient: 2.1 },
+  sandbox: { create: createSandbox, bounce: 0xa8b88a, ambient: 2.3, sky: 0xa9d8f5, far: 900 },
 }
 const MAX_PROJECTILES = 128
 const CRUMBS: Record<string, readonly number[]> = {
   'maki-pistol': [0xfbf8ee, 0xfbf8ee, 0x1c2f22, 0xf0895f],
   'ebi-launcher': [0xe8b04c, 0xd8942f, 0xfbf8ee, 0xe8623a],
+  'ebi-pods': [0xe8b04c, 0xd8942f, 0xfbf8ee, 0xe8623a],
+  'wasabi-gun': [0x8fc25a, 0xd9f2a8],
 }
 const HAND: Record<string, THREE.Vector3> = {
   'maki-pistol': new THREE.Vector3(0.29, -0.29, -0.66),
   'ebi-launcher': new THREE.Vector3(0.34, -0.44, -0.62),
+  'wasabi-gun': new THREE.Vector3(0.12, -0.3, -0.62),
 }
 
 /** Where the launcher is held while its owner feeds it: down in the corner, clear of the crosshair. */
@@ -54,6 +61,16 @@ export class GameRenderer {
   #lastY = 0
   #lastLife = -1
   #dummy = new THREE.Object3D()
+  #helis = new Map<number, { model: HeliModel; life: number; health: number }>()
+  /** The chase camera trails the helicopter's turns a little. */
+  #chase = new THREE.Quaternion()
+  #riding = 0
+  #smoke = 0
+  #point = new THREE.Vector3()
+  /** Seen from the nose instead of from behind. */
+  cockpit = false
+  /** Where the crosshair belongs, from -1 to 1 across the screen. */
+  readonly aim = { x: 0, y: 0 }
   #muzzle = new THREE.Vector3()
   #trail = 0
 
@@ -64,7 +81,11 @@ export class GameRenderer {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     this.renderer.autoClear = false
     this.renderer.shadowMap.enabled = true
-    this.scene.background = new THREE.Color(0x201c1b)
+    this.scene.background = new THREE.Color(level.sky ?? 0x201c1b)
+    if (level.far) {
+      Object.assign(this.#camera, { near: 0.1, far: level.far })
+      this.scene.fog = new THREE.Fog(level.sky ?? 0, 250, level.far)
+    }
 
     const sun = new THREE.DirectionalLight(0xfff0d8, 1.7)
     sun.position.set(6, 20, -9)
@@ -101,6 +122,10 @@ export class GameRenderer {
 
   onEvent(e: ClientEvent): void {
     if (e.type === 'shot' && e.local) this.#kick = 1
+    if (e.type === 'wreck') {
+      this.#effects.blast(e.pos, 7)
+      this.#effects.emit(e.pos, 220, [0xfbf8ee, 0xfbf8ee, 0xf0895f, 0xf3c94b, 0x1c2f22], { speed: 13, size: 0.2, life: 1.8 })
+    }
     if (e.type !== 'impact') return
     const colors = CRUMBS[e.weapon.id]!
     if (e.weapon.splash) {
@@ -115,13 +140,20 @@ export class GameRenderer {
   /** `look` is the live mouse direction, so that turning never waits for a game tick. */
   render(view: View, rules: Rules, look: { yaw: number; pitch: number }, dt: number): void {
     const self = view.self
-    if (self) this.#placeCamera(self, look, dt)
-    this.#updateChefs(view.others, rules, dt)
+    const craft = self?.alive && self.vehicle ? view.helis.find((h) => h.id === self.vehicle) : undefined
+    this.aim.x = this.aim.y = 0
+    if (self && craft) this.#rideCamera(self, craft, look, dt)
+    else if (self) this.#placeCamera(self, look, dt)
+    this.#riding = craft ? craft.id : 0
+    // From behind, you can see yourself flying.
+    const visible = self && craft ? [...view.others, self] : view.others
+    this.#updateHelis(view.helis, visible, rules, self?.id ?? null, dt)
+    this.#updateChefs(visible, view.helis, rules, dt)
     this.#updateProjectiles(view.projectiles, self?.id ?? null, dt)
     this.#effects.update(dt)
     this.renderer.clear()
     this.renderer.render(this.scene, this.#camera)
-    if (self?.alive) {
+    if (self?.alive && !(craft && self.seat === PILOT)) {
       this.#updateHand(self, rules, dt)
       this.renderer.clearDepth()
       this.renderer.render(this.#handScene, this.#handCamera)
@@ -137,8 +169,54 @@ export class GameRenderer {
     this.#stepLag = damp(Math.max(-0.5, Math.min(0.5, this.#stepLag)), 0, 14, dt)
     this.#lastY = self.pos.y
     this.#lastLife = self.life
+    this.#camera.up.set(0, 1, 0)
     this.#camera.position.set(self.pos.x, self.pos.y + this.#eyeHeight + this.#stepLag, self.pos.z)
     this.#camera.rotation.set(look.pitch, look.yaw, self.alive ? 0 : 0.5, 'YXZ')
+  }
+
+  #rideCamera(self: PlayerState, h: HeliState, look: { yaw: number; pitch: number }, dt: number): void {
+    const c = this.#camera
+    const rot = this.#dummy.quaternion.copy(h.rot as THREE.Quaternion)
+    if (self.seat === GUNNER) {
+      c.position.copy(GUN as THREE.Vector3).applyQuaternion(rot).add(h.pos as THREE.Vector3)
+      c.rotation.set(look.pitch, look.yaw, 0, 'YXZ')
+      return
+    }
+    if (this.#riding !== h.id) this.#chase.copy(rot)
+    this.#chase.slerp(rot, 1 - Math.exp(-9 * dt))
+    if (this.cockpit) {
+      c.position.set(0, 0.75, -2.4).applyQuaternion(rot).add(h.pos as THREE.Vector3)
+      c.quaternion.copy(rot)
+    } else {
+      c.position.set(0, 4, 12.5).applyQuaternion(this.#chase).add(h.pos as THREE.Vector3)
+      c.position.y = Math.max(0.6, c.position.y)
+      c.quaternion.copy(this.#chase)
+      c.rotateX(-0.1)
+    }
+    c.updateMatrixWorld()
+    // Show where the rockets will really go, however the camera is lagging.
+    const p = this.#point.copy(pilotFocus(h) as THREE.Vector3).project(c)
+    if (p.z < 1) { this.aim.x = p.x; this.aim.y = p.y }
+  }
+
+  #updateHelis(helis: HeliState[], people: PlayerState[], rules: Rules, selfId: number | null, dt: number): void {
+    this.#smoke += dt
+    const puff = this.#smoke > 0.06
+    if (puff) this.#smoke = 0
+    for (const h of helis) {
+      let entry = this.#helis.get(h.id)
+      if (!entry) {
+        entry = { model: new HeliModel(), life: h.life, health: h.health }
+        this.#helis.set(h.id, entry)
+        this.scene.add(entry.model.root, entry.model.shadow)
+      }
+      entry.model.update(h, people, rules, selfId, dt)
+      const hurt = 1 - h.health / rules.heli.health
+      if (puff && h.alive && hurt > 0.5) {
+        const at = this.#point.set(0, 1.6, 1.8).applyQuaternion(entry.model.root.quaternion).add(entry.model.root.position)
+        this.#effects.emit(at, hurt > 0.75 ? 4 : 2, [0x3a3533, 0x57504c], { speed: 0.8, size: 0.22, life: 1.2, gravity: -2 })
+      }
+    }
   }
 
   #updateHand(self: PlayerState, rules: Rules, dt: number): void {
@@ -146,6 +224,7 @@ export class GameRenderer {
     if (def.id !== this.#weaponId) {
       if (this.#weapon) this.#handScene.remove(this.#weapon.root)
       this.#weapon = createWeapon(def.id)
+      if (def.id === 'wasabi-gun') this.#weapon.root.scale.setScalar(0.5)
       this.#weaponId = def.id
       this.#raise = 0
       this.#handScene.add(this.#weapon.root)
@@ -174,7 +253,7 @@ export class GameRenderer {
     rotation.set(this.#kick * 0.13 * heavy - dip * 0.9, 0.09 + turn * FEEDING_TURN, dip * 0.5)
   }
 
-  #updateChefs(others: PlayerState[], rules: Rules, dt: number): void {
+  #updateChefs(others: PlayerState[], helis: HeliState[], rules: Rules, dt: number): void {
     for (const p of others) {
       let entry = this.#chefs.get(p.id)
       if (!entry) {
@@ -189,7 +268,16 @@ export class GameRenderer {
       }
       chef.root.visible = p.alive
       chef.root.position.copy(p.pos as THREE.Vector3)
-      chef.root.rotation.y = p.yaw
+      const craft = p.vehicle ? helis.find((h) => h.id === p.vehicle) : undefined
+      if (craft) {
+        const rot = this.#dummy.quaternion.copy(craft.rot as THREE.Quaternion)
+        chef.root.position.copy(SEATS[p.seat]!).applyQuaternion(rot).add(craft.pos as THREE.Vector3)
+        chef.root.quaternion.copy(rot)
+        chef.putAway()
+        chef.pose({ pitch: 0, crouched: false, speed: 0, onGround: true, seated: true }, dt)
+        continue
+      }
+      chef.root.rotation.set(0, p.yaw, 0)
       const def = weaponOf(p, rules)
       chef.hold(def.id, p.ammo, reloadProgress(p, def))
       chef.pose({ pitch: p.pitch, crouched: p.crouched, speed: Math.hypot(p.vel.x, p.vel.z), onGround: p.onGround }, dt)
@@ -213,7 +301,8 @@ export class GameRenderer {
       if (!batch || batch.count >= MAX_PROJECTILES) continue
       // The real path starts at the eye. Draw it leaving the weapon and joining that path as it flies.
       const own = p.shooter === selfId
-      this.#muzzle.set(own ? 0.17 : 0.2, own ? -0.13 : -0.25, 0)
+      if (p.weapon.id === 'ebi-pods') this.#muzzle.set(0, 0, 0)
+      else this.#muzzle.set(own ? 0.17 : 0.2, own ? -0.13 : -0.25, 0)
         .applyAxisAngle(d.up, Math.atan2(-p.dir.x, -p.dir.z))
         .multiplyScalar(Math.max(0, 1 - p.travelled / 3.5))
       d.position.copy(p.pos as THREE.Vector3)

@@ -9,6 +9,8 @@ import {
 
 const SNAPSHOT_EVERY = 2
 const SILENCE_LIMIT = ticks(10)
+/** Ids above this belong to helicopters. */
+const MAX_ID = 200
 const JOIN_LIMIT = ticks(60)
 
 interface Client {
@@ -90,9 +92,9 @@ export class HostSession {
   }
 
   #sendSnapshots(): void {
-    const { tick, phase, timer, players, shots, impacts, rules } = this.game
+    const { tick, phase, timer, players, helis, shots, impacts, rules } = this.game
     const data = encodeSnapshot(
-      { tick, ack: 0, phase, timer, players, shots, impacts }, rules,
+      { tick, ack: 0, phase, timer, players, helis, shots, impacts }, rules,
     )
     for (const c of this.#clients.values()) {
       if (c.stage === 'playing') c.conn.sendUnreliable(withAck(data, this.game.lastSeq(c.id)))
@@ -120,10 +122,10 @@ export class HostSession {
   }
 
   #allocateId(): number {
-    if (this.#clients.size >= 255) throw new Error('Too many connections')
-    while (this.#clients.has(this.#nextId)) this.#nextId = (this.#nextId % 255) + 1
+    if (this.#clients.size >= MAX_ID) throw new Error('Too many connections')
+    while (this.#clients.has(this.#nextId)) this.#nextId = (this.#nextId % MAX_ID) + 1
     const id = this.#nextId
-    this.#nextId = (id % 255) + 1
+    this.#nextId = (id % MAX_ID) + 1
     return id
   }
 }

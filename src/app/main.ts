@@ -4,6 +4,7 @@ import type { SpawnPoint } from '../sim/map.ts'
 import type { ClientEvent } from '../net/client.ts'
 import { GameRenderer } from '../render/renderer.ts'
 import { type Vec3, distance } from '../sim/vec.ts'
+import { PILOT, openSeat } from '../sim/heli.ts'
 import { Controls } from './controls.ts'
 import { END_TEXT, Hud, byId } from './hud.ts'
 import { Sound } from './sound.ts'
@@ -39,7 +40,10 @@ async function start(connect: (name: string) => Promise<Match>): Promise<void> {
   for (const b of buttons) b.disabled = true
   status.textContent = 'Connecting…'
   try {
-    play(await connect(name))
+    const match = await connect(name)
+    // For the browser tests. Left out of the published build.
+    if (import.meta.env.DEV) Object.assign(window, { match })
+    play(match)
   } catch (e) {
     console.error(e)
     status.textContent = !(e instanceof RoomError) ? 'Something went wrong starting the match.'
@@ -56,8 +60,9 @@ function play({ client, link, leave }: Match): void {
   const pause = byId('pause')
   const controls = new Controls(canvas, (locked) => { pause.hidden = locked })
   let running = true
-  // Read live on every game tick, so a slow frame rate never swallows a click.
-  client.input = controls
+  // Read on every game tick, so a slow frame rate never swallows a click.
+  client.input = () => controls.sample()
+  controls.onCameraKey = () => { if (renderer) renderer.cockpit = !renderer.cockpit }
 
   history.replaceState(null, '', link)
   byId('lobby').hidden = true
@@ -71,6 +76,13 @@ function play({ client, link, leave }: Match): void {
   sensitivity.addEventListener('input', () => {
     controls.sensitivity = Number(sensitivity.value)
     localStorage.setItem('sensitivity', sensitivity.value)
+  })
+  const invert = byId<HTMLInputElement>('invert')
+  invert.checked = localStorage.getItem('invert') === 'yes'
+  controls.invert = invert.checked
+  invert.addEventListener('change', () => {
+    controls.invert = invert.checked
+    localStorage.setItem('invert', invert.checked ? 'yes' : 'no')
   })
   pause.addEventListener('click', (e) => {
     if ((e.target as Element).closest('button, label, code')) return
@@ -101,9 +113,11 @@ function play({ client, link, leave }: Match): void {
         else if (e.splash) { hud.hit(); sound.hit(false) }
         break
       case 'kill': hud.kill(client, e.killer, e.victim, e.weapon, e.headshot); break
+      case 'wreck': sound.impact(true, e.pos); sound.impact(true, e.pos); break
       case 'tier': if (e.id === client.id) sound.promote(); break
       case 'end':
         running = false
+        sound.silence()
         document.exitPointerLock()
         byId('hud').hidden = pause.hidden = true
         byId('lobby').hidden = false
@@ -120,6 +134,10 @@ function play({ client, link, leave }: Match): void {
 
   let last = performance.now()
   let life = -1
+  /** The seat being used, so that changes can be noticed. */
+  let place = ''
+  let hull = 0
+  const crosshair = byId('crosshair')
   const frame = (): void => {
     if (!running) return
     requestAnimationFrame(frame)
@@ -138,9 +156,23 @@ function play({ client, link, leave }: Match): void {
       controls.yaw = spawn.yaw
       controls.pitch = 0
     }
-    sound.listen(view.self.pos, controls.yaw)
+    const { vehicle, seat } = view.self
+    const heli = view.helis.find((h) => h.id === vehicle)
+    if (place !== `${vehicle}:${seat}`) {
+      place = `${vehicle}:${seat}`
+      controls.flying = vehicle !== 0 && seat === PILOT
+      hull = heli?.health ?? 0
+      // Look the way the helicopter was facing.
+      if (vehicle || life === view.self.life) { controls.yaw = view.self.yaw; controls.pitch = 0 }
+    }
+    if (heli && heli.health < hull) { hud.hurt(); sound.hurt() }
+    hull = heli?.health ?? 0
+    sound.listen(view.self.pos, controls.flying ? view.self.yaw : controls.yaw)
+    for (const h of view.helis) sound.rotor(h.id, h.alive ? h.lift : 0, h.pos)
     renderer.render(view, client.rules, controls, dt)
-    hud.update(client, view, client.rules, controls.scoresHeld)
+    crosshair.style.transform = `translate(${renderer.aim.x * innerWidth / 2}px, ${-renderer.aim.y * innerHeight / 2}px)`
+    const me = view.self
+    hud.update(client, view, client.rules, controls.scoresHeld, view.helis.find((h) => openSeat(h, me) !== null))
   }
   requestAnimationFrame(frame)
 }

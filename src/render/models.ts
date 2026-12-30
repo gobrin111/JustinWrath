@@ -55,6 +55,8 @@ function ebiGeometry(scale: number): THREE.BufferGeometry {
 export const projectileGeometry: Record<string, THREE.BufferGeometry> = {
   'maki-pistol': makiGeometry(0.075, 0.07),
   'ebi-launcher': ebiGeometry(1.25),
+  'ebi-pods': ebiGeometry(2),
+  'wasabi-gun': new Builder().ball(0.06, 0.06, 0.2, WASABI, {}, 8).ball(0.035, 0.035, 0.22, 0xd9f2a8, {}, 6).build(),
 }
 
 // ---------------------------------------------------------------- weapons
@@ -111,9 +113,26 @@ function makiPistol(): WeaponModel {
 
 const loadedEbi = ebiGeometry(1)
 
+/** A fat tube of wasabi on a brass mount. */
+const wasabiGunGeometry = new Builder()
+  .rounded(0.2, 0.2, 0.5, 0.06, 0x5f8f3e, { z: 0.05 })
+  .rounded(0.21, 0.09, 0.3, 0.03, 0xf7f3ea, { z: 0.05 })
+  .rod(0.05, 0.085, 0.16, 0x3f6a2c, { z: -0.27 })
+  .rod(0.034, 0.042, 0.45, 0xc99a3b, { z: -0.52 }, 12)
+  .rod(0.046, 0.046, 0.06, INK, { z: -0.74 }, 12)
+  .ball(0.03, 0.03, 0.05, WASABI, { z: -0.77 })
+  .box(0.26, 0.05, 0.12, BRASS, { y: 0.1, z: 0.05 })
+  .cylinder(0.05, 0.05, 0.16, INK, { y: 0.16, z: 0.05 }, 10)
+  .build()
+
 export function createWeapon(id: string): WeaponModel {
   if (id === 'maki-pistol') return makiPistol()
   if (id === 'ebi-launcher') return buildLauncher(material, loadedEbi)
+  if (id === 'wasabi-gun') {
+    const root = new THREE.Group()
+    root.add(mesh(wasabiGunGeometry))
+    return { root, update: () => {} }
+  }
   throw new Error(`No model for weapon "${id}"`)
 }
 
@@ -189,6 +208,13 @@ export class Chef {
     this.pose({ pitch: 0, crouched: false, speed: 0, onGround: true }, 0)
   }
 
+  /** Nothing in their hands, for flying. */
+  putAway(): void {
+    if (this.#weapon) this.#arms.remove(this.#weapon.root)
+    this.#weapon = null
+    this.#weaponId = ''
+  }
+
   hold(weaponId: string, ammo: number, reload: number | null = null): void {
     if (weaponId !== this.#weaponId) {
       if (this.#weapon) this.#arms.remove(this.#weapon.root)
@@ -205,14 +231,14 @@ export class Chef {
     this.#weapon!.update(ammo, reload)
   }
 
-  pose(p: { pitch: number; crouched: boolean; speed: number; onGround: boolean }, dt: number): void {
+  pose(p: { pitch: number; crouched: boolean; speed: number; onGround: boolean; seated?: boolean }, dt: number): void {
     const { legs, torso } = squash(p.crouched)
     this.#stride += p.speed * dt * 2.6
     const swing = p.onGround ? Math.sin(this.#stride) * Math.min(1, p.speed / 5) * 0.7 : 0.5
     this.#legs.forEach((leg, i) => {
       leg.position.y = HIP * legs
       leg.scale.y = legs
-      leg.rotation.x = i ? -swing : swing
+      leg.rotation.x = p.seated ? 1.45 : i ? -swing : swing
     })
     this.#upper.position.y = HIP * legs + (p.onGround ? Math.abs(Math.cos(this.#stride)) * Math.min(1, p.speed / 5) * 0.03 : 0)
     this.#torso.scale.y = torso
