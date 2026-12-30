@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { ARMS, ARM_TURN, ARM_X, HEAD_TILT, HIP, NECK, squash } from '../sim/body.ts'
 import { Builder } from './build.ts'
-import { SLASH_TIME } from './knife.ts'
+import { SLASH_TIME, createWhirl, spinKnife } from './knife.ts'
 import { buildLauncher } from './launcher.ts'
 
 const NORI = 0x1c2f22
@@ -227,6 +227,8 @@ export class Chef {
   /** Runs from 1 down to 0 during a knife swing. */
   #swing = 0
   #side = -1
+  #whirl = createWhirl(0.2)
+  #spun = 0
 
   constructor(color: number) {
     this.#tint = new THREE.MeshLambertMaterial({ color })
@@ -240,6 +242,8 @@ export class Chef {
       arm.add(new THREE.Mesh(sleeveGeometry, this.#tint), mesh(handGeometry))
       this.#arms.add(arm)
     }
+    this.#whirl.position.set(0, 0.08, -0.62)
+    this.#whirl.visible = true
     this.#upper.add(this.#torso, this.#head, this.#arms)
     this.root.add(this.#upper, ...this.#legs)
     this.pose({ pitch: 0, crouched: false, speed: 0, onGround: true }, 0)
@@ -270,7 +274,7 @@ export class Chef {
     this.#weapon!.update(ammo, reload)
   }
 
-  pose(p: { pitch: number; crouched: boolean; speed: number; onGround: boolean; seated?: boolean }, dt: number): void {
+  pose(p: { pitch: number; crouched: boolean; speed: number; onGround: boolean; seated?: boolean; guarding?: boolean }, dt: number): void {
     const { legs, torso } = squash(p.crouched)
     this.#stride += p.speed * dt * 2.6
     const swing = p.onGround ? Math.sin(this.#stride) * Math.min(1, p.speed / 5) * 0.7 : 0.5
@@ -286,12 +290,23 @@ export class Chef {
     this.#arms.position.y = ARMS * torso
     this.#arms.rotation.x = p.pitch
     this.#swing = Math.max(0, this.#swing - dt / SLASH_TIME)
-    if (this.#weaponId === 'sashimi-knife') {
+    const guarding = this.#weaponId === 'sashimi-knife' && p.guarding === true
+    if (guarding) {
+      this.#arms.add(this.#whirl)
+      this.#spun += dt
+      this.#weapon!.root.position.copy(this.#whirl.position)
+      spinKnife(this.#weapon!.root.quaternion, this.#spun)
+    } else this.#arms.remove(this.#whirl)
+    if (!guarding && this.#weaponId === 'sashimi-knife') {
       const arc = Math.sin(this.#swing * Math.PI)
       this.#weapon!.root.rotation.set(0.7 - arc * 0.9, Math.sin(this.#swing * Math.PI * 2) * -1.1 * this.#side, arc * -1.4 * this.#side)
-      this.#weapon!.root.position.z = -0.46 - arc * 0.15
+      this.#weapon!.root.position.set(0.12, 0.04, -0.46 - arc * 0.15)
     }
   }
 
-  dispose(): void { this.#tint.dispose() }
+  dispose(): void {
+    this.#tint.dispose()
+    this.#whirl.geometry.dispose()
+    ;(this.#whirl.material as THREE.Material).dispose()
+  }
 }

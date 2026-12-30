@@ -28,6 +28,7 @@ export class Sound {
     else if (weapon === 'sashimi-knife') { this.#hiss(3800, 0.14, 0.4, at); this.#tone(1900, 2600, 0.1, 0.05, at) }
     else { this.#tone(620, 170, 0.08, 0.5, at); this.#hiss(2600, 0.05, 0.35, at) }
   }
+  deflect(at: Vec3): void { this.#tone(2700, 1900, 0.22, 0.4, at); this.#tone(4100, 3600, 0.12, 0.2, at); this.#hiss(5000, 0.05, 0.4, at) }
   /** Keeps a chopping rotor sound going. `power` is 0 when the engine is off. */
   rotor(id: number, power: number, at: Vec3): void {
     if (!this.#ctx) return

@@ -389,3 +389,67 @@ test('picking the knife is not mistaken for getting into a helicopter', () => {
   run(1, Button.Weapon3)
   expect(a.tier).toBe(KNIFE)
 })
+
+/** Player 1 attacks; player 2, 5 m away, stands with a knife and may guard. */
+function defence(tier: number, { gap = 5, facing = Math.PI, guard = true, pitch = 0, aside = 0, walls = [] as ReturnType<typeof box>[] } = {}) {
+  const rules = { ...DEFAULT_RULES, spawnProtection: 0, equipDelay: 0, regenPerTick: 0, freeWeapons: true }
+  const game = new Game(testMap(walls), rules, seeded())
+  game.addPlayer(1, 'A')
+  game.addPlayer(2, 'B')
+  const [a, b] = [game.player(1)!, game.player(2)!]
+  equipTier(a, tier, rules)
+  equipTier(b, KNIFE, rules)
+  a.pos = vec(aside, 0.001, 0)
+  b.pos = vec(0, 0.001, -gap)
+  const events: GameEvent[] = []
+  const impacts = new Set<string>()
+  for (let seq = 1; seq < 60; seq++) {
+    game.queueCommand(1, { seq, buttons: seq === 5 ? Button.Fire : 0, yaw: 0, pitch, viewTick: game.tick })
+    game.queueCommand(2, { seq, buttons: guard ? Button.Guard | Button.Fire : 0, yaw: facing, pitch: 0, viewTick: game.tick })
+    game.step()
+    events.push(...game.takeEvents())
+    for (const i of game.impacts) impacts.add(`${i.shooter}>${i.target}${i.deflected ? ' deflected' : ''}`)
+  }
+  return { a, b, events, impacts: [...impacts] }
+}
+
+test('a guard turns bullets back on whoever fired them', () => {
+  const { a, b, impacts, events } = defence(0)
+  expect(impacts).toEqual(['1>2 deflected', '2>1'])
+  expect([a.health < 100, b.health]).toEqual([true, 100])
+  expect(events.filter((e) => e.type === 'hit')).toEqual([expect.objectContaining({ attacker: 2, target: 1 })])
+})
+
+test('a deflected rocket belongs to the defender, and does not go off on their blade', () => {
+  const { a, b, events } = defence(1, { gap: 8 })
+  expect(b.health).toBe(100)
+  expect(a.alive).toBe(false)
+  expect(events).toContainEqual(expect.objectContaining({ type: 'kill', killer: 2, victim: 1, weapon: 'ebi-launcher' }))
+})
+
+test('deflected shots go where the defender aims, not simply back', () => {
+  const { a, b, impacts } = defence(0, { facing: Math.PI + 0.6 })
+  expect(impacts).toEqual(['1>2 deflected'])
+  expect([a.health, b.health]).toEqual([100, 100])
+})
+
+test('a guard does nothing from behind, against blasts, or when lowered', () => {
+  expect(defence(0, { facing: 0 }).b.health).toBeLessThan(100)
+  expect(defence(0, { guard: false }).b.health).toBeLessThan(100)
+  // Into the floor in front of them
+  const blast = defence(1, { gap: 6, pitch: -0.36 })
+  expect(blast.impacts).toEqual([])
+  expect(blast.b.health).toBeLessThan(100)
+})
+
+test('a guard blocks knives, and nobody can slash while guarding', () => {
+  const { a, b, impacts } = defence(KNIFE, { gap: 1.8 })
+  expect(impacts).toEqual(['1>2 deflected'])
+  expect([a.health, b.health]).toEqual([100, 100])
+})
+
+test('a guard does not reach through walls', () => {
+  // A shot passing just to one side is caught, unless there is a wall in between.
+  expect(defence(0, { aside: 0.7 }).impacts[0]).toBe('1>2 deflected')
+  expect(defence(0, { aside: 0.7, walls: [box(0.45, 0, -8, 0.5, 3, -2)] }).impacts).toEqual([])
+})

@@ -1,4 +1,4 @@
-import type * as THREE from 'three'
+import * as THREE from 'three'
 
 /** Seconds that a slash is drawn for: just under the time between two of them. */
 export const SLASH_TIME = 0.42
@@ -42,4 +42,27 @@ export function poseKnife(root: THREE.Object3D, t: number, backhand: boolean, dr
   root.position.set(at(1), at(2), at(3))
   // Flipped once round as it comes up into the hand.
   root.rotation.set(at(4) - (1 - drawn) * Math.PI * 2, at(5), at(6))
+}
+
+/** Turns a second while deflecting. */
+const SPIN = 5.5
+const FLAT = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, Math.PI / 2))
+const LEAN = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.35, 0.25, 0))
+const TURN = new THREE.Quaternion()
+const FORWARD = new THREE.Vector3(0, 0, 1)
+
+/** Points the knife for a deflect: whirled in front like a propeller, the flat of the blade towards you. */
+export function spinKnife(out: THREE.Quaternion, seconds: number): THREE.Quaternion {
+  return out.copy(LEAN).multiply(TURN.setFromAxisAngle(FORWARD, seconds * SPIN * Math.PI * 2)).multiply(FLAT)
+}
+
+/** The blur left by the whirling blade. */
+export function createWhirl(opacity: number): THREE.Mesh {
+  const whirl = new THREE.Mesh(
+    new THREE.RingGeometry(0.1, 0.58, 40),
+    new THREE.MeshBasicMaterial({ color: 0xd9f2a8, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false }),
+  )
+  whirl.quaternion.copy(LEAN)
+  whirl.visible = false
+  return whirl
 }

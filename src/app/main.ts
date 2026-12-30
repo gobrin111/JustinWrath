@@ -108,6 +108,7 @@ function play({ client, link, leave }: Match): void {
         // Your direct hits register as you see them land. Splash damage comes through 'hit'.
         if (e.shooter === client.id && e.target !== null) { hud.hit(); sound.hit(false) }
         break
+      case 'deflect': sound.deflect(e.pos); break
       case 'hit':
         if (e.target === client.id) { hud.hurt(); sound.hurt() }
         else if (e.splash) { hud.hit(); sound.hit(false) }

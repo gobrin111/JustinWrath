@@ -40,7 +40,9 @@ Hosting alone works: you can walk around and shoot while waiting for a second pl
 - Random spawns, then respawns away from other players and recent deaths.
 - Shots are real projectiles, never ray traced, and must stay cheap.
 - Three weapons: Maki Pistol (8 shots), Ebi Launcher and Sashimi Knife (55 damage, 2 m reach, maki roll handle; slashes alternate
-  forehand and backhand like CS:GO, see `src/render/knife.ts`). The knife
+  forehand and backhand like CS:GO, see `src/render/knife.ts`).
+  Holding right click with it deflects like Genji in Overwatch, by request with no time limit or cooldown: anything meeting
+  the front of the guard becomes the defender's own shot, aimed where they look. Blasts and shots from behind get through. The knife
   is last on the ladder, so in the real gun game the final kills are made with it. The launcher is modelled on their friend: the barrel is
   his mouth, and reloading feeds a rocket into it.
 - All models are built in code with three.js. There are no model or texture files.
@@ -91,6 +93,8 @@ Hosting alone works: you can walk around and shoot while waiting for a second pl
 - **Bump `PROTOCOL_VERSION`** when published builds would no longer understand each other.
 - **Call `Controls.sample()` only from the game tick.** It releases tapped keys and uses up mouse movement, so calling it
   elsewhere loses input.
+- **Deflected shots are new shots**, numbered from `DEFLECTED` (commands never get that high), and only the host creates them.
+  Unlike your own rockets, their push on you isn't predicted.
 - **Boarding is decided by the host**, not predicted, because two people can want the same seat. A pilot's commands carry
   a stick position instead of a view direction, marked by `Button.Stick`, so commands sent around the switch are safe.
 - Players and helicopters share one id space on the network: players up to 200, helicopters from 240.

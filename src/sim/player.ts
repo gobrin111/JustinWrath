@@ -11,6 +11,8 @@ export const Button = {
   Use: 2048,
   /** This command's yaw and pitch are a pilot's stick (-1 to 1: roll right, nose up), not a view direction. */
   Stick: 4096,
+  /** Hold up a blade to send projectiles back. */
+  Guard: 16384,
 } as const
 /** The button for each weapon, in ladder order. */
 const PICKS = [Button.Weapon1, Button.Weapon2, Button.Weapon3]
@@ -37,6 +39,8 @@ export interface PlayerState {
   crouched: boolean
   jumpHeld: boolean
   triggerHeld: boolean
+  /** Deflecting with a blade: see sweepGuard in projectiles.ts. */
+  guarding: boolean
   health: number
   tier: number
   ammo: number
@@ -74,7 +78,7 @@ export const weaponOf = (p: { tier: number; vehicle: number; seat: number }, rul
 export function createPlayer(id: number): PlayerState {
   return {
     id, pos: vec(), vel: vec(), yaw: 0, pitch: 0, alive: false, onGround: false, crouched: false,
-    jumpHeld: false, triggerHeld: false, health: 0, tier: 0, ammo: 0, stowed: [], cooldown: 0,
+    jumpHeld: false, triggerHeld: false, guarding: false, health: 0, tier: 0, ammo: 0, stowed: [], cooldown: 0,
     reload: 0, protection: 0, vehicle: 0, seat: 0, life: 0,
   }
 }
@@ -116,7 +120,7 @@ export function stepPlayer(p: PlayerState, cmd: Command, ctx: StepContext): Weap
   move(p, cmd.buttons, ctx)
   const fired = stepWeapons(p, cmd.buttons, ctx.rules)
   if (p.protection > 0) p.protection--
-  if (fired) p.protection = 0
+  if (fired || p.guarding) p.protection = 0
   return fired
 }
 
@@ -125,7 +129,8 @@ export function stepWeapons(p: PlayerState, buttons: number, rules: Rules): Weap
   if (p.cooldown > 0) p.cooldown--
   if (p.reload > 0 && --p.reload === 0) p.ammo = weapon.magazine
 
-  const trigger = (buttons & Button.Fire) !== 0
+  p.guarding = weapon.melee === true && (buttons & Button.Guard) !== 0
+  const trigger = (buttons & Button.Fire) !== 0 && !p.guarding
   const fires = trigger && (weapon.automatic || !p.triggerHeld) && p.cooldown === 0 && p.reload === 0 && p.ammo > 0
   p.triggerHeld = trigger
   if (fires) {

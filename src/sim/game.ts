@@ -5,10 +5,10 @@ import {
 } from './heli.ts'
 import { type GameMap, type SpawnPoint, validateMap } from './map.ts'
 import {
-  Button, type Command, type PlayerState, createPlayer, equipTier, heightOf, stepPlayer, weaponOf,
+  Button, type Command, type PlayerState, createPlayer, equipTier, eyeOf, heightOf, stepPlayer, weaponOf,
 } from './player.ts'
 import { type Rules, type WeaponDef, ticks } from './rules.ts'
-import { type Flight, type Target, launch, sweepTargets } from './projectiles.ts'
+import { DEFLECTED, type Flight, type Target, launch, sweepTargets } from './projectiles.ts'
 import { pickRandomSpawn, pickSafeSpawn } from './spawning.ts'
 import { type Vec3, add, angleBetween, distance, fround, lerp, mixQuat, sub, vec } from './vec.ts'
 
@@ -27,7 +27,7 @@ export interface Shot {
   pitch: number
 }
 /** A projectile hitting a player, `age` ticks into its flight. Peers work out wall hits themselves. */
-export interface Impact { tick: number; shooter: number; seq: number; age: number; target: number }
+export interface Impact { tick: number; shooter: number; seq: number; age: number; target: number; /** Turned away by the target's blade. */ deflected: boolean }
 export interface Score { id: number; name: string; kills: number; deaths: number; tier: number; /** Kills with the current weapon. */ progress: number }
 
 /** Best first. */
@@ -105,6 +105,7 @@ export class Game {
   /** Ticks until each health pack is back. */
   #packs: number[] = []
   #flights: Flight[] = []
+  #deflections = 0
   #deaths: { tick: number; pos: Vec3 }[] = []
   #events: GameEvent[] = []
   #shots: Shot[] = []
@@ -427,7 +428,7 @@ export class Game {
       if (!a || !b || !b.alive || b.life !== p.life) continue
       const t = a.life === b.life && b.tick > a.tick ? Math.min(1, (at - a.tick) / (b.tick - a.tick)) : 1
       targets.push({
-        id: p.id, pos: lerp(a.pos, b.pos, t), crouched: b.crouched,
+        id: p.id, pos: lerp(a.pos, b.pos, t), crouched: b.crouched, guarding: p.guarding,
         yaw: a.yaw + angleBetween(a.yaw, b.yaw) * t, pitch: a.pitch + (b.pitch - a.pitch) * t,
       })
     }
@@ -469,9 +470,10 @@ export class Game {
 
   /** Advance to the given age. Returns true once the projectile is finished. */
   #fly(f: Flight, age: number, targets: readonly Target[]): boolean {
-    const hit = sweepTargets(f, Math.min(age, f.endAge), targets)
+    const hit = sweepTargets(f, Math.min(age, f.endAge), targets, this.map.collision)
     if (hit) {
-      this.#impacts.push({ tick: this.tick, shooter: f.shooter, seq: f.seq, age: hit.age, target: hit.id })
+      this.#impacts.push({ tick: this.tick, shooter: f.shooter, seq: f.seq, age: hit.age, target: hit.id, deflected: hit.guarded })
+      if (hit.guarded) { this.#deflect(f, this.#players.get(hit.id)!.state); return true }
       const heli = isHeliId(hit.id) ? this.#heli(hit.id) : undefined
       if (heli) this.#damageHeli(heli, f.weapon.damage * f.weapon.vsVehicle, f.shooter, f.weapon, false)
       const damage = f.weapon.damage * (hit.headshot ? f.weapon.headshotMultiplier : 1)
@@ -484,10 +486,26 @@ export class Game {
     return true
   }
 
+  /** It becomes the defender's own shot, going wherever they are aiming. Knives are only blocked. */
+  #deflect(f: Flight, by: PlayerState): void {
+    const shooter = this.#players.get(f.shooter)
+    if (shooter) shooter.blasts = shooter.blasts.filter((b) => b.seq !== f.seq)
+    if (f.weapon.melee) return
+    const seq = DEFLECTED + (this.#deflections++ % DEFLECTED)
+    const back = launch(this.map.collision, f.weapon, by.id, seq, fround(eyeOf(by)), by.yaw, by.pitch, this.tick)
+    this.#flights.push(back)
+    this.#shots.push({
+      tick: this.tick, shooter: by.id, seq, weapon: f.weapon.id, lag: 0, origin: back.origin, yaw: by.yaw, pitch: by.pitch,
+    })
+  }
+
   #splash(f: Flight, age: number, direct: number | null): void {
     const { splash } = f.weapon
     if (!splash) return
     const pos = blastPosition(f, age)
+    const owner = this.#players.get(f.shooter)
+    // Nobody planned for a deflected rocket, so its new owner feels it now.
+    if (owner && f.seq >= DEFLECTED) this.#selfBlast(owner, pos, f.weapon)
     if (direct !== null) {
       // It hit someone instead of the wall it was heading for, so the scheduled blast is off.
       const shooter = this.#players.get(f.shooter)

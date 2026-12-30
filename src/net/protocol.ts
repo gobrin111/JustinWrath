@@ -5,7 +5,7 @@ import { type Rules, arsenal } from '../sim/rules.ts'
 import type { Quat, Vec3 } from '../sim/vec.ts'
 
 /** Bump on any incompatible change: mismatched builds are refused on join. */
-export const PROTOCOL_VERSION = 6
+export const PROTOCOL_VERSION = 7
 
 export type ClientMessage = { type: 'hello'; version: number; name: string } | { type: 'ready' }
 export type RejectReason = 'full' | 'version' | 'timeout'
@@ -104,7 +104,7 @@ export function encodeSnapshot(s: Snapshot, rules: Rules): ArrayBuffer {
   w.u8(s.players.length)
   for (const p of s.players) {
     w.u8(p.id)
-    w.u8(+p.alive | (+p.onGround << 1) | (+p.crouched << 2) | (+p.jumpHeld << 3) | (+p.triggerHeld << 4) | (p.seat << 5))
+    w.u8(+p.alive | (+p.onGround << 1) | (+p.crouched << 2) | (+p.jumpHeld << 3) | (+p.triggerHeld << 4) | (p.seat << 5) | (+p.guarding << 6))
     w.u8(p.life); w.vec(p.pos); w.vec(p.vel); w.f32(p.yaw); w.f32(p.pitch)
     w.u16(p.health); w.u8(p.tier); w.u8(p.ammo)
     rules.ladder.forEach((weapon, i) => w.u8(p.stowed[i] ?? weapon.magazine))
@@ -125,7 +125,7 @@ export function encodeSnapshot(s: Snapshot, rules: Rules): ArrayBuffer {
   }
   w.u8(Math.min(255, s.impacts.length))
   for (const x of s.impacts.slice(0, 255)) {
-    w.u32(x.tick); w.u8(x.shooter); w.u32(x.seq); w.f32(x.age); w.u8(x.target)
+    w.u32(x.tick); w.u8(x.shooter); w.u32(x.seq); w.f32(x.age); w.u8(x.target); w.u8(+x.deflected)
   }
   return w.finish()
 }
@@ -152,7 +152,7 @@ export function decodeSnapshot(data: ArrayBuffer, rules: Rules): Snapshot | null
           health: r.u16(), tier: r.u8(), ammo: r.u8(), stowed: rules.ladder.map(() => r.u8()),
           cooldown: r.u16(), reload: r.u16(), protection: r.u16(), vehicle: r.u8(),
           alive: !!(flags & 1), onGround: !!(flags & 2), crouched: !!(flags & 4),
-          jumpHeld: !!(flags & 8), triggerHeld: !!(flags & 16), seat: (flags >> 5) & 1,
+          jumpHeld: !!(flags & 8), triggerHeld: !!(flags & 16), seat: (flags >> 5) & 1, guarding: !!(flags & 64),
         }
       }),
       helis: list(r, () => {
@@ -168,7 +168,7 @@ export function decodeSnapshot(data: ArrayBuffer, rules: Rules): Snapshot | null
         tick: r.u32(), shooter: r.u8(), seq: r.u32(), weapon: ids[r.u8()] ?? '', lag: r.f32(),
         origin: r.vec(), yaw: r.f32(), pitch: r.f32(),
       })),
-      impacts: list(r, () => ({ tick: r.u32(), shooter: r.u8(), seq: r.u32(), age: r.f32(), target: r.u8() })),
+      impacts: list(r, () => ({ tick: r.u32(), shooter: r.u8(), seq: r.u32(), age: r.f32(), target: r.u8(), deflected: r.u8() === 1 })),
     }
   } catch (e) {
     if (e instanceof RangeError) return null

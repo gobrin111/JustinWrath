@@ -6,9 +6,9 @@ const KEYS: Record<string, number> = {
   KeyA: Button.Left, ArrowLeft: Button.Left, KeyD: Button.Right, ArrowRight: Button.Right,
   // Not Ctrl: Ctrl+W would close the tab.
   Space: Button.Jump, KeyC: Button.Crouch, ShiftLeft: Button.Sprint, KeyR: Button.Reload,
-  Digit1: Button.Weapon1, Digit2: Button.Weapon2, Digit3: Button.Weapon3, KeyE: Button.Use,
+  Digit1: Button.Weapon1, Digit2: Button.Weapon2, Digit3: Button.Weapon3, KeyE: Button.Use, Mouse: Button.Fire, MouseRight: Button.Guard,
 }
-const MOUSE = 'Mouse'
+const MOUSE: Record<number, string> = { 0: 'Mouse', 2: 'MouseRight' }
 const MAX_PITCH = 1.55
 /** Mouse movement, in radians, that holds the stick fully over for one tick. Matches how fast a helicopter turns. */
 const FULL_STICK = { roll: 2.2 / 60, pitch: 1.6 / 60 }
@@ -45,8 +45,9 @@ export class Controls {
       if (e.code === 'Tab') this.scoresHeld = false
       this.#release(e.code)
     })
-    addEventListener('mousedown', (e) => { if (this.locked && e.button === 0) this.#press(MOUSE) })
-    addEventListener('mouseup', (e) => { if (e.button === 0) this.#release(MOUSE) })
+    addEventListener('mousedown', (e) => { if (this.locked && e.button in MOUSE) this.#press(MOUSE[e.button]!) })
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault())
+    addEventListener('mouseup', (e) => { if (e.button in MOUSE) this.#release(MOUSE[e.button]!) })
     addEventListener('mousemove', (e) => {
       if (!this.locked) return
       if (this.flying) {
@@ -85,7 +86,7 @@ export class Controls {
   #buttons(): number {
     let bits = 0
     for (const [key, state] of this.#held) {
-      bits |= key === MOUSE ? Button.Fire : KEYS[key]!
+      bits |= KEYS[key]!
       state.read = true
       if (state.released) this.#held.delete(key)
     }

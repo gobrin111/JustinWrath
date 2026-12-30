@@ -312,3 +312,29 @@ test("everyone's name reaches the other players", async () => {
     expect(view.others[0]!.id).toBe(them.client.id)
   }
 })
+
+test('everyone sees a rocket being deflected, including the player it now belongs to', async () => {
+  const lab = new Lab({ ...DEFAULT_RULES, freeWeapons: true, spawnProtection: 0, equipDelay: 0 }, testMap())
+  const a = lab.join('A', { latency: 40 })
+  const b = lab.join('B', { latency: 40 })
+  await lab.run(500)
+  const [pa, pb] = [lab.host.game.player(a.client.id!)!, lab.host.game.player(b.client.id!)!]
+  pa.pos = vec(0, 0.001, 12)
+  pb.pos = vec(0, 0.001, 0)
+  a.client.input = { buttons: Button.Weapon2, yaw: 0, pitch: 0 }
+  // Aimed well to the side of the shooter, up into the sky
+  b.client.input = { buttons: Button.Weapon3 | Button.Guard, yaw: Math.PI + 0.7, pitch: 0.5 }
+  await lab.run(500)
+  expect(a.client.view(lab.now).others[0]!.guarding).toBe(true)
+  a.client.input = { buttons: Button.Fire, yaw: 0, pitch: 0 }
+  const owners = [new Set<number>(), new Set<number>()]
+  await lab.run(900, () => [a, b].forEach(({ client }, i) => {
+    for (const p of client.view(lab.now).projectiles) owners[i]!.add(p.shooter)
+  }))
+  for (const [i, { events }] of [a, b].entries()) {
+    expect(owners[i], 'both flights are drawn').toEqual(new Set([a.client.id, b.client.id]))
+    expect(events.filter((e) => e.type === 'deflect')).toEqual([expect.objectContaining({ by: b.client.id })])
+    expect(events.filter((e) => e.type === 'shot').map((e) => e.shooter), 'only one was fired').toEqual([a.client.id])
+  }
+  expect(pb.health).toBe(100)
+})

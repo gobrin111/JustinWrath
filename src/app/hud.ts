@@ -66,7 +66,7 @@ export class Hud {
         fill.style.transform = byId('health-trail').style.transform = `scaleX(${health})`
         fill.style.background = health > 0.5 ? '#4fae5b' : health > 0.25 ? '#e6a532' : '#e35252'
       })
-      this.#text('weapon-name', self.reload > 0 ? 'Reloading…' : weapon.name)
+      this.#text('weapon-name', self.reload > 0 ? 'Reloading…' : self.guarding ? 'Deflecting' : weapon.name)
       this.#set('ammo', `${weapon.id}:${self.ammo}`, () => {
         if (weapon.melee) byId('ammo').replaceChildren()
         else if (weapon.magazine > 12) byId('ammo').replaceChildren(`${self.ammo} / ${weapon.magazine}`)

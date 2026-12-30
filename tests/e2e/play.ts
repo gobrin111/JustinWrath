@@ -41,6 +41,7 @@ async function pictures(): Promise<void> {
     ['launcher', `shoot(5.5, 6.6, 0.75, 1, [[4, -1, 5.4, -1.2, 0]], 0, [[1, 3.4, 1.5, 5.3, -2.2]], [1.2, 1.2, 4.2])`],
     ['knife', `shoot(5.5, 6.6, 0.75, 2, [[4, 3.6, 5, -2.4, 2]])`],
     ...[0.04, 0.085, 0.13, 0.25, 0.04, 0.09, 0.14, 0.25].map((t, i): [string, string] => [`knife-swing-${i + 1}`, `swing(${t}, ${i > 3}, 5.5, 6.6, 0.75, 2, [[4, 3.6, 5, -2.4, 2]])`]),
+    ['deflect', `shoot(5.5, 6.6, 0.75, 2, [[4, 3.6, 5, -2.4, 2, 0, { guarding: true }]], 0, [], null, { guarding: true })`],
     ['kitchen', `shoot(11.4, 3.9, -0.5, 0, [[5, 14.4, -3.6, 2.6, 1]])`],
     ['tatami', `shoot(-6.9, 13, 0.9, 0, [[6, -14, 9.6, -1.9, 0, 0.42]], 0.42)`],
     ['tables', `shoot(-15.2, -7, -1.2, 1, [[7, -9.6, -9, 1.6, 0]])`],
@@ -186,6 +187,10 @@ async function match(): Promise<void> {
   await host.mouse.click(300, 200)
   await host.waitForFunction(`window.swung === 'sashimi-knife'`, null, { timeout: 5000 })
   await shot(host, 'knife-picked')
+  await host.mouse.down({ button: 'right' })
+  await host.waitForFunction(`document.querySelector('#weapon-name').textContent === 'Deflecting'`, null, { timeout: 5000 })
+  await host.mouse.up({ button: 'right' })
+  await holding('Sashimi Knife')
   await host.keyboard.press('Digit1')
   await holding('Maki Pistol')
   assert.equal(await host.locator('#ammo .used').count(), 3, 'swapping must not reload')

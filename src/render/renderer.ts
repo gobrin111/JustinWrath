@@ -8,7 +8,7 @@ import { Effects } from './effects.ts'
 import { Chef, type WeaponModel, createWeapon, material, playerColor, projectileGeometry } from './models.ts'
 import { HealthPacks } from './healthpack.ts'
 import { HeliModel, SEATS } from './heli.ts'
-import { SLASH_TIME, poseKnife } from './knife.ts'
+import { SLASH_TIME, createWhirl, poseKnife, spinKnife } from './knife.ts'
 import { reloadTurn } from './launcher.ts'
 import { NameTag } from './nametag.ts'
 import { createMall } from './mall.ts'
@@ -37,6 +37,9 @@ const HAND: Record<string, THREE.Vector3> = {
   'wasabi-gun': new THREE.Vector3(0.12, -0.3, -0.62),
 }
 
+/** Where the knife is whirled while deflecting. Low, so the crosshair stays in the clear. */
+const GUARD = new THREE.Vector3(0.06, -0.21, -0.72)
+const GUARD_SCALE = 0.62
 /** Where the launcher is held while its owner feeds it: down in the corner, clear of the crosshair. */
 const FEEDING = new THREE.Vector3(1.2, -0.6, -1.95)
 /** Three-quarters round, to show his side as well as his face. */
@@ -62,6 +65,11 @@ export class GameRenderer {
   /** Runs 0-1 through a knife slash. Slashes alternate between forehand and backhand. */
   #slash = 1
   #backhand = true
+  /** 0-1 as the knife goes from rest to whirling in front. */
+  #guard = 0
+  #whirl = createWhirl(0.08)
+  #spin = new THREE.Quaternion()
+  #time = 0
   #raise = 0
   #bob = 0
   #eyeHeight = 1.65
@@ -109,7 +117,9 @@ export class GameRenderer {
 
     const key = new THREE.DirectionalLight(0xfff0d8, 2)
     key.position.set(-1, 3, 2)
-    this.#handScene.add(new THREE.HemisphereLight(0xfff6e8, 0x9a7a62, 2.1), key)
+    this.#whirl.position.copy(GUARD)
+    this.#whirl.scale.setScalar(GUARD_SCALE)
+    this.#handScene.add(this.#whirl, new THREE.HemisphereLight(0xfff6e8, 0x9a7a62, 2.1), key)
 
     for (const [id, geometry] of Object.entries(projectileGeometry)) {
       const shots = new THREE.InstancedMesh(geometry, material, MAX_PROJECTILES)
@@ -142,6 +152,7 @@ export class GameRenderer {
       const at = { x: e.pos.x, y: e.pos.y + 0.8, z: e.pos.z }
       this.#effects.emit(at, 30, [0x4fae5b, 0xb6f0bd, 0xfbf8ee], { speed: 2.2, size: 0.07, life: 0.8, gravity: -2 })
     }
+    if (e.type === 'deflect') this.#effects.emit(e.pos, 18, [0xffffff, 0xffe9a0, 0xd9f2a8], { speed: 6, size: 0.04, life: 0.35, gravity: 3 })
     if (e.type !== 'impact') return
     const colors = CRUMBS[e.weapon.id]!
     if (e.weapon.splash) {
@@ -272,8 +283,16 @@ export class GameRenderer {
     if (def.melee) {
       const sway = position.clone().sub(HAND[def.id]!)
       poseKnife(weapon.root, this.#slash, this.#backhand, this.#raise)
+      this.#time += dt
+      this.#guard = damp(this.#guard, self.guarding ? 1 : 0, 28, dt)
+      // Raising the guard cuts a slash short.
+      if (self.guarding) this.#slash = 1
+      position.lerp(GUARD, this.#guard)
+      weapon.root.quaternion.slerp(spinKnife(this.#spin, this.#time), this.#guard)
+      weapon.root.scale.setScalar(1 + (GUARD_SCALE - 1) * this.#guard)
       position.add(sway)
     }
+    this.#whirl.visible = def.melee === true && this.#guard > 0.5
   }
 
   #updateChefs(others: PlayerState[], view: View, rules: Rules, dt: number): void {
@@ -308,7 +327,7 @@ export class GameRenderer {
       chef.root.rotation.set(0, p.yaw, 0)
       const def = weaponOf(p, rules)
       chef.hold(def.id, p.ammo, reloadProgress(p, def))
-      chef.pose({ pitch: p.pitch, crouched: p.crouched, speed: Math.hypot(p.vel.x, p.vel.z), onGround: p.onGround }, dt)
+      chef.pose({ pitch: p.pitch, crouched: p.crouched, speed: Math.hypot(p.vel.x, p.vel.z), onGround: p.onGround, guarding: p.guarding }, dt)
       tag.update(name, heightOf(p) + 0.38, this.#camera)
     }
     for (const [id, { chef, tag }] of this.#chefs) {
