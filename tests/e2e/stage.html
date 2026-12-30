@@ -3,18 +3,34 @@
   import { GameRenderer } from '/src/render/renderer.ts'
   import { DEFAULT_RULES as rules } from '/src/sim/rules.ts'
   import { createPlayer, equipTier } from '/src/sim/player.ts'
+  import { mapById } from '/src/map/index.ts'
   import * as THREE from 'three'
   import { createHeli } from '/src/sim/heli.ts'
   import { lookDir, vec } from '/src/sim/vec.ts'
-  const g = new GameRenderer(document.getElementById('c'), new URLSearchParams(location.search).get('map') ?? 'restaurant'); g.resize(innerWidth, innerHeight)
+  const map = new URLSearchParams(location.search).get('map') ?? 'restaurant'
+  const g = new GameRenderer(document.getElementById('c'), map); g.resize(innerWidth, innerHeight)
+  const packs = (mapById(map).healthPacks ?? []).map((pos) => ({ pos, ready: true }))
+  const scores = ['Me', 'Justin', 'Wasabi Will', 'A name of 20 letters', 'Ebi', 'Kai', 'Mochi'].map((name, i) => ({ id: i + 1, name, kills: 0, deaths: 0, tier: 0, progress: 0 }))
   const mk = (id, x, z, yaw, tier, y = 0, extra = {}) => { const p = { ...createPlayer(id), alive: true, onGround: true, health: 100, pos: vec(x, y, z), yaw }; equipTier(p, tier, rules); return Object.assign(p, { cooldown: 0 }, extra) }
   window.shoot = (x, z, yaw, tier, others = [], y = 0, shots = [], boom = null, extra = {}, pitch = 0) => {
     const self = mk(1, x, z, yaw, tier, y, extra)
     if (boom) g.onEvent({ type: 'impact', shooter: 1, weapon: rules.ladder[1], pos: vec(...boom), dir: vec(0, 0, -1), target: null })
     const projectiles = shots.map(([w, sx, sy, sz, a], i) => ({ weapon: rules.ladder[w], shooter: 9, seq: i, pos: vec(sx, sy, sz), dir: lookDir(a, 0), travelled: 12 + i }))
-    const view = { self, others: others.map((o) => mk(...o)), helis: [], projectiles, phase: 'playing', secondsLeft: 100 }
+    const view = { self, others: others.map((o) => mk(...o)), helis: [], projectiles, packs, scores, phase: 'playing', secondsLeft: 100 }
     for (let i = 0; i < (boom ? 5 : 40); i++) g.render(view, rules, { yaw, pitch }, 0.02)
     return g.renderer.info.render.calls
+  }
+  /** The same scene, some seconds into a knife slash by everyone in it. */
+  let last = true
+  window.swing = (t, backhand, ...scene) => {
+    shoot(...scene)
+    const [x, z, yaw, tier, others = []] = scene
+    // Slashes alternate, so skip one if the other kind is wanted.
+    const times = last === backhand ? 2 : 1
+    last = backhand
+    for (let i = 0; i < times; i++) for (const [id, local] of [[1, true], ...others.map((o) => [o[0], false])]) g.onEvent({ type: 'shot', shooter: id, weapon: rules.ladder[2], local, origin: vec() })
+    const view = { self: mk(1, x, z, yaw, tier), others: others.map((o) => mk(...o)), helis: [], projectiles: [], packs, scores, phase: 'playing', secondsLeft: 100 }
+    g.render(view, rules, { yaw, pitch: 0 }, t)
   }
   // Show helicopters: each is [x, y, z, yaw, roll, pitch, options]. `seat` puts the camera aboard the first one.
   window.fly = ({ helis = [], at = [0, 0, 0, 0, 0], seat = null, others = [], shots = [], cockpit = false, look = { yaw: 0, pitch: 0 }, ammo = 8, reload = 0 }) => {
@@ -29,7 +45,7 @@
     if (seat !== null) Object.assign(self, { vehicle: 240, seat, ammo: seat ? 60 : ammo, reload })
     const crew = others.map(([id, vehicle, s, extra = {}]) => Object.assign(mk(id, 0, 0, 0, 0), { vehicle, seat: s, ammo: 8 }, extra))
     const projectiles = shots.map(([w, sx, sy, sz, a, p = 0], i) => ({ weapon: rules.heli.weapons[w], shooter: 9, seq: i, pos: vec(sx, sy, sz), dir: lookDir(a, p), travelled: 12 + i }))
-    const view = { self, others: crew, helis: states, projectiles, phase: 'playing', secondsLeft: 100 }
+    const view = { self, others: crew, helis: states, projectiles, packs, scores, phase: 'playing', secondsLeft: 100 }
     for (let i = 0; i < 60; i++) g.render(view, rules, seat === null ? { yaw, pitch } : look, 0.02)
     return g.renderer.info.render.calls
   }

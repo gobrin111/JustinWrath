@@ -77,12 +77,12 @@ function play({ client, link, leave }: Match): void {
     controls.sensitivity = Number(sensitivity.value)
     localStorage.setItem('sensitivity', sensitivity.value)
   })
-  const invert = byId<HTMLInputElement>('invert')
-  invert.checked = localStorage.getItem('invert') === 'yes'
-  controls.invert = invert.checked
-  invert.addEventListener('change', () => {
-    controls.invert = invert.checked
-    localStorage.setItem('invert', invert.checked ? 'yes' : 'no')
+  const mouseLifts = byId<HTMLInputElement>('mouse-lifts')
+  mouseLifts.checked = localStorage.getItem('mouse-lifts') === 'yes'
+  controls.mouseLifts = mouseLifts.checked
+  mouseLifts.addEventListener('change', () => {
+    controls.mouseLifts = mouseLifts.checked
+    localStorage.setItem('mouse-lifts', mouseLifts.checked ? 'yes' : 'no')
   })
   pause.addEventListener('click', (e) => {
     if ((e.target as Element).closest('button, label, code')) return
@@ -113,6 +113,7 @@ function play({ client, link, leave }: Match): void {
         else if (e.splash) { hud.hit(); sound.hit(false) }
         break
       case 'kill': hud.kill(client, e.killer, e.victim, e.weapon, e.headshot); break
+      case 'heal': sound.heal(e.id === client.id ? undefined : e.pos); break
       case 'wreck': sound.impact(true, e.pos); sound.impact(true, e.pos); break
       case 'tier': if (e.id === client.id) sound.promote(); break
       case 'end':

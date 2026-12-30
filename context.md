@@ -39,13 +39,19 @@ Hosting alone works: you can walk around and shoot while waiting for a second pl
 - Host-based peer-to-peer, room links, PeerJS's public broker.
 - Random spawns, then respawns away from other players and recent deaths.
 - Shots are real projectiles, never ray traced, and must stay cheap.
-- Two weapons for now: Maki Pistol (8 shots) and Ebi Launcher. The launcher is modelled on their friend: the barrel is
+- Three weapons: Maki Pistol (8 shots), Ebi Launcher and Sashimi Knife (55 damage, 2 m reach, maki roll handle; slashes alternate
+  forehand and backhand like CS:GO, see `src/render/knife.ts`). The knife
+  is last on the ladder, so in the real gun game the final kills are made with it. The launcher is modelled on their friend: the barrel is
   his mouth, and reloading feeds a rocket into it.
 - All models are built in code with three.js. There are no model or texture files.
 - Rocket jumping works like TF2's Soldier: low self-damage, strong push, more in the air and when crouched.
-- The helicopter seats a pilot and one gunner, flies Battlefield style (it never levels itself), and is a giant nigiri
+- The helicopter seats a pilot and one gunner, flies Battlefield style (it never levels itself, and mouse forward
+  puts the nose down like a real stick), and is a giant nigiri
   with chopstick rotors and a soy sauce fish tail. The rocket pods are the friend from the launcher, one on each side,
   with rockets leaving his mouth and the same hand-feeding reload.
+- Dragon Mall has four health packs, two on each floor. Each is a crate with a drawn cartoon of the friend shrugging
+  under "SHOW ME PROOF". The owner's reference picture is a real photo of him pasted over the 9/11 attack; it was
+  deliberately not used, so don't swap it in.
 - The mall is based on one photo of the Tangram mall atrium in Flushing, taken from the second floor. The stairs,
   escalators, pop-up shop, dragons and floor pattern come from it. The upstairs, shops and size are guesses.
 
@@ -57,6 +63,8 @@ Hosting alone works: you can walk around and shoot while waiting for a second pl
 | Match flow, damage, kills, scoring | `src/sim/game.ts` |
 | Movement and firing (shared by host and client) | `src/sim/player.ts` |
 | Rocket jump push | `src/sim/blast.ts` |
+| Health packs: healing, where they float, looks | `healthPack` in `src/sim/rules.ts`, `healthPacks` in each map, `src/render/healthpack.ts` |
+| Name tags (walls hide them on purpose) | `src/render/nametag.ts` |
 | Hitboxes | `src/sim/body.ts` |
 | Helicopter flight, seats, hitbox | `src/sim/heli.ts` (numbers in `heli` in `src/sim/rules.ts`) |
 | Helicopter model | `src/render/heli.ts` |
@@ -69,7 +77,7 @@ Hosting alone works: you can walk around and shoot while waiting for a second pl
 ## How to do common jobs
 
 - **Add a weapon:** add it to `DEFAULT_RULES.ladder`, build its model and projectile in `src/render`, and give it
-  a sound. For test mode, add its `Button.WeaponN` bit in `src/sim/player.ts` and its key in `src/app/controls.ts`.
+  a sound. For test mode, add its `Button.WeaponN` bit and `PICKS` entry in `src/sim/player.ts` and its key in `src/app/controls.ts`.
 - **Add a map:** add a file in `src/map` with its solids and spawns, list it in `src/map/index.ts`, draw it in
   `src/render`, and register that in `LEVELS` in `src/render/renderer.ts`. `tests/maps.test.ts` then checks it
   automatically: clear spawns, everything reachable on foot, and no way to get stuck or fall out.
@@ -97,8 +105,8 @@ Hosting alone works: you can walk around and shoot while waiting for a second pl
 
 ## Current state
 
-**Test mode is on.** The gun game progression is switched off so weapons are easy to try: everyone picks with the 1 and
-2 keys, and most kills in 10 minutes wins. Set `FREE_WEAPONS` to `false` in `src/app/main.ts` to bring back the gun
+**Test mode is on.** The gun game progression is switched off so weapons are easy to try: everyone picks with the 1, 2
+and 3 keys, and most kills in 10 minutes wins. Set `FREE_WEAPONS` to `false` in `src/app/main.ts` to bring back the gun
 game (5 kills per weapon). Both modes are tested. The host's rules apply to everyone who joins.
 
 Not tested yet: a match between real people on different home networks, frame rate on a real graphics card, and a host

@@ -6,7 +6,7 @@ const KEYS: Record<string, number> = {
   KeyA: Button.Left, ArrowLeft: Button.Left, KeyD: Button.Right, ArrowRight: Button.Right,
   // Not Ctrl: Ctrl+W would close the tab.
   Space: Button.Jump, KeyC: Button.Crouch, ShiftLeft: Button.Sprint, KeyR: Button.Reload,
-  Digit1: Button.Weapon1, Digit2: Button.Weapon2, KeyE: Button.Use,
+  Digit1: Button.Weapon1, Digit2: Button.Weapon2, Digit3: Button.Weapon3, KeyE: Button.Use,
 }
 const MOUSE = 'Mouse'
 const MAX_PITCH = 1.55
@@ -23,8 +23,8 @@ export class Controls {
   scoresHeld = false
   /** While piloting, the mouse moves the stick instead of the view. */
   flying = false
-  /** Mouse forward puts the nose down. */
-  invert = false
+  /** Mouse forward lifts the nose, instead of pushing it down like a real stick. */
+  mouseLifts = false
   onCameraKey = (): void => {}
   #stick = { roll: 0, pitch: 0 }
   /** A key let go before any game tick read it stays down until one has, so quick taps always count. */
@@ -52,7 +52,7 @@ export class Controls {
       if (this.flying) {
         const add = (v: number, by: number) => Math.max(-MAX_FLICK, Math.min(MAX_FLICK, v + by * 0.0026 * this.sensitivity))
         this.#stick.roll = add(this.#stick.roll, e.movementX)
-        this.#stick.pitch = add(this.#stick.pitch, this.invert ? e.movementY : -e.movementY)
+        this.#stick.pitch = add(this.#stick.pitch, this.mouseLifts ? -e.movementY : e.movementY)
         return
       }
       this.yaw -= e.movementX * 0.0022 * this.sensitivity

@@ -68,7 +68,8 @@ export class Hud {
       })
       this.#text('weapon-name', self.reload > 0 ? 'Reloading…' : weapon.name)
       this.#set('ammo', `${weapon.id}:${self.ammo}`, () => {
-        if (weapon.magazine > 12) byId('ammo').replaceChildren(`${self.ammo} / ${weapon.magazine}`)
+        if (weapon.melee) byId('ammo').replaceChildren()
+        else if (weapon.magazine > 12) byId('ammo').replaceChildren(`${self.ammo} / ${weapon.magazine}`)
         else byId('ammo').replaceChildren(...Array.from({ length: weapon.magazine }, (_, i) => {
           const pip = document.createElement('i')
           pip.className = `${weapon.splash ? 'big' : ''} ${i < self.ammo ? '' : 'used'}`

@@ -5,7 +5,7 @@ import { type Rules, arsenal } from '../sim/rules.ts'
 import type { Quat, Vec3 } from '../sim/vec.ts'
 
 /** Bump on any incompatible change: mismatched builds are refused on join. */
-export const PROTOCOL_VERSION = 5
+export const PROTOCOL_VERSION = 6
 
 export type ClientMessage = { type: 'hello'; version: number; name: string } | { type: 'ready' }
 export type RejectReason = 'full' | 'version' | 'timeout'
@@ -23,6 +23,8 @@ export interface Snapshot {
   timer: number
   players: PlayerState[]
   helis: HeliState[]
+  /** Which health packs are there to be taken, in the map's order. */
+  packs: boolean[]
   shots: readonly Shot[]
   impacts: readonly Impact[]
 }
@@ -114,6 +116,8 @@ export function encodeSnapshot(s: Snapshot, rules: Rules): ArrayBuffer {
     w.vec(h.pos); w.vec(h.vel); w.quat(h.rot); w.vec(h.spin); w.f32(h.lift); w.u16(h.health)
     for (const v of [...h.crew, ...h.ammo]) w.u8(v)
   }
+  w.u8(s.packs.length)
+  for (const ready of s.packs) w.u8(+ready)
   w.u8(Math.min(255, s.shots.length))
   for (const x of s.shots.slice(0, 255)) {
     w.u32(x.tick); w.u8(x.shooter); w.u32(x.seq); w.u8(ids.indexOf(x.weapon)); w.f32(x.lag)
@@ -159,6 +163,7 @@ export function decodeSnapshot(data: ArrayBuffer, rules: Rules): Snapshot | null
           lift: r.f32(), health: r.u16(), crew: [r.u8(), r.u8()], ammo: [r.u8(), r.u8()],
         }
       }),
+      packs: list(r, () => r.u8() === 1),
       shots: list(r, () => ({
         tick: r.u32(), shooter: r.u8(), seq: r.u32(), weapon: ids[r.u8()] ?? '', lag: r.f32(),
         origin: r.vec(), yaw: r.f32(), pitch: r.f32(),

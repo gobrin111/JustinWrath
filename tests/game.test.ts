@@ -118,8 +118,9 @@ test('walls stop shots and shield from blasts', () => {
 })
 
 test('a kill with the last weapon wins, then a fresh match starts', () => {
-  const { game, a, b, run } = duel()
+  const { game, a, b, run } = duel({}, 1.8)
   equipTier(a, LAST, { ...DEFAULT_RULES, equipDelay: 0 })
+  b.health = 10
   run(1, Button.Fire)
   run(20)
   expect(game.phase).toBe('ended')
@@ -317,4 +318,74 @@ test('number keys do nothing in the normal gun game', () => {
   const { a, run } = duel()
   run(1, Button.Weapon2)
   expect(a.tier).toBe(0)
+})
+
+test('health packs heal whoever needs one, then take a while to come back', () => {
+  const map = { ...testMap(), healthPacks: [vec(10, 0, 10)] }
+  const game = new Game(map, { ...DEFAULT_RULES, regenPerTick: 0 }, seeded())
+  game.addPlayer(1, 'A')
+  game.addPlayer(2, 'B')
+  const a = game.player(1)!
+  const b = game.player(2)!
+  b.pos = vec(-10, 0.001, -10)
+  a.pos = vec(10.4, 0.001, 10)
+  game.step()
+  expect(game.packs, 'not wasted at full health').toEqual([true])
+  a.health = 30
+  a.pos = vec(12, 0.001, 10)
+  game.step()
+  expect(a.health, 'out of reach').toBe(30)
+  a.pos = vec(10, 4.2, 10)
+  game.step()
+  expect(a.health, 'on another floor').toBe(30)
+  a.pos = vec(10.4, 0.001, 10)
+  game.takeEvents()
+  game.step()
+  expect(a.health).toBe(80)
+  expect(game.packs).toEqual([false])
+  expect(game.takeEvents()).toContainEqual({ type: 'heal', id: 1, pos: vec(10, 0, 10) })
+  for (let i = 0; i < DEFAULT_RULES.healthPack.respawn - 1; i++) game.step()
+  expect(a.health).toBe(80)
+  game.step()
+  expect(a.health, 'back again, and never above the maximum').toBe(100)
+})
+
+const KNIFE = DEFAULT_RULES.ladder.findIndex((w) => w.melee)
+
+test('a knife kills in two cuts, up close only, and never runs out', () => {
+  const { a, b, run, events, place } = duel({ regenPerTick: 0 }, 3)
+  equipTier(a, KNIFE, { ...DEFAULT_RULES, equipDelay: 0 })
+  run(5, Button.Fire)
+  run(30)
+  expect(b.health, 'three metres is too far').toBe(100)
+  place()
+  b.pos = vec(0, 0.001, -1.8)
+  run(5, Button.Fire)
+  expect([b.health, a.ammo, a.reload]).toEqual([45, 1, 0])
+  run(30, Button.Fire)
+  expect(b.alive).toBe(false)
+  expect(events).toContainEqual(expect.objectContaining({ type: 'kill', killer: 1, weapon: 'sashimi-knife' }))
+})
+
+test('knives do not cut through walls', () => {
+  const game = new Game(testMap([box(-3, 0, -1.1, 3, 3, -0.9)]), { ...DEFAULT_RULES, spawnProtection: 0 }, seeded())
+  game.addPlayer(1, 'A')
+  game.addPlayer(2, 'B')
+  const [a, b] = [game.player(1)!, game.player(2)!]
+  equipTier(a, KNIFE, { ...DEFAULT_RULES, equipDelay: 0 })
+  a.pos = vec(0, 0.001, 0)
+  b.pos = vec(0, 0.001, -1.6)
+  for (let seq = 1; seq < 60; seq++) {
+    game.queueCommand(1, { seq, buttons: Button.Fire, yaw: 0, pitch: 0, viewTick: game.tick })
+    game.step()
+  }
+  expect(b.health).toBe(100)
+})
+
+test('picking the knife is not mistaken for getting into a helicopter', () => {
+  const { a, run } = duel({ freeWeapons: true })
+  run(1, Button.Use)
+  expect(a.tier).toBe(0)
+  run(1, Button.Weapon3)
+  expect(a.tier).toBe(KNIFE)
 })

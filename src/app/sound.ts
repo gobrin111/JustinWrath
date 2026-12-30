@@ -25,6 +25,7 @@ export class Sound {
 
   shot(weapon: string, at?: Vec3): void {
     if (weapon.startsWith('ebi-')) { this.#tone(150, 45, 0.28, 0.7, at); this.#hiss(700, 0.3, 0.5, at) }
+    else if (weapon === 'sashimi-knife') { this.#hiss(3800, 0.14, 0.4, at); this.#tone(1900, 2600, 0.1, 0.05, at) }
     else { this.#tone(620, 170, 0.08, 0.5, at); this.#hiss(2600, 0.05, 0.35, at) }
   }
   /** Keeps a chopping rotor sound going. `power` is 0 when the engine is off. */
@@ -66,6 +67,7 @@ export class Sound {
   }
   hit(headshot: boolean): void { this.#tone(headshot ? 1500 : 950, headshot ? 1500 : 950, 0.05, 0.25) }
   hurt(): void { this.#tone(210, 80, 0.15, 0.6) }
+  heal(at?: Vec3): void { [520, 780].forEach((f, i) => this.#tone(f, f * 1.15, 0.16, 0.35, at, i * 0.09)) }
   promote(): void { [660, 880, 1320].forEach((f, i) => this.#tone(f, f, 0.14, 0.3, undefined, i * 0.08)) }
 
   #tone(from: number, to: number, length: number, volume: number, at?: Vec3, delay = 0): void {

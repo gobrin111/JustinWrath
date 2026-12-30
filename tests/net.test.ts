@@ -284,3 +284,31 @@ test('malformed data from peers is ignored', async () => {
   expect(decodeCommands(nan)).toBeNull()
   expect(decodeSnapshot(new ArrayBuffer(3), DEFAULT_RULES)).toBeNull()
 })
+
+test('everyone sees a health pack being taken', async () => {
+  const lab = new Lab(DEFAULT_RULES, { ...testMap(), healthPacks: [vec(8, 0, 8), vec(-8, 0, 8)] })
+  const a = lab.join('A', { latency: 40 })
+  const b = lab.join('B', { latency: 40 })
+  await lab.run(500)
+  expect(b.client.view(lab.now).packs.map((p) => p.ready)).toEqual([true, true])
+  const state = lab.host.game.player(a.client.id!)!
+  Object.assign(state, { health: 20, pos: vec(-8, 0.001, 8) })
+  await lab.run(300)
+  expect(a.client.view(lab.now).self!.health).toBe(70)
+  for (const { client, events } of [a, b]) {
+    expect(client.view(lab.now).packs.map((p) => p.ready)).toEqual([true, false])
+    expect(events.filter((e) => e.type === 'heal')).toEqual([{ type: 'heal', id: a.client.id, pos: vec(-8, 0, 8) }])
+  }
+})
+
+test("everyone's name reaches the other players", async () => {
+  const lab = new Lab()
+  const a = lab.join('Justin', { latency: 40 })
+  const b = lab.join('Guest', { latency: 40 })
+  await lab.run(500)
+  for (const [me, them, name] of [[a, b, 'Guest'], [b, a, 'Justin']] as const) {
+    const view = me.client.view(lab.now)
+    expect(view.others.map((p) => view.scores.find((s) => s.id === p.id)?.name)).toEqual([name])
+    expect(view.others[0]!.id).toBe(them.client.id)
+  }
+})

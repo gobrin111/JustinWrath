@@ -17,6 +17,8 @@ export interface GameMap {
   /** Where helicopters wait, if the map has any. */
   helis?: readonly SpawnPoint[]
   flight?: FlightLimits
+  /** Where health packs float, if the map has any. */
+  healthPacks?: readonly Vec3[]
 }
 
 export function validateMap(map: GameMap): void {

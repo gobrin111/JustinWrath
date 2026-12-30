@@ -5,13 +5,15 @@ import { type Vec3, add, addScaled, dot, fround, scale, vec } from './vec.ts'
 export const Button = {
   Forward: 1, Back: 2, Left: 4, Right: 8, Jump: 16,
   Crouch: 32, Sprint: 64, Fire: 128, Reload: 256,
-  /** With free weapon choice: the first weapon on the ladder. Each later weapon is the next bit up. */
-  Weapon1: 512, Weapon2: 1024,
+  /** With free weapon choice. See PICKS. */
+  Weapon1: 512, Weapon2: 1024, Weapon3: 8192,
   /** Get in or out of a vehicle. */
   Use: 2048,
   /** This command's yaw and pitch are a pilot's stick (-1 to 1: roll right, nose up), not a view direction. */
   Stick: 4096,
 } as const
+/** The button for each weapon, in ladder order. */
+const PICKS = [Button.Weapon1, Button.Weapon2, Button.Weapon3]
 
 /** One tick of player input. */
 export interface Command {
@@ -88,7 +90,7 @@ export function equipTier(p: PlayerState, tier: number, rules: Rules): void {
 /** Swap to the weapon being asked for. Ammo is remembered, so swapping never replaces a reload. */
 function pickWeapon(p: PlayerState, buttons: number, rules: Rules): void {
   if (!rules.freeWeapons) return
-  const wanted = rules.ladder.findIndex((_, i) => (buttons & (Button.Weapon1 << i)) !== 0)
+  const wanted = rules.ladder.findIndex((_, i) => (buttons & (PICKS[i] ?? 0)) !== 0)
   if (wanted === -1 || wanted === p.tier) return
   p.stowed[p.tier] = p.ammo
   p.tier = wanted
@@ -128,7 +130,7 @@ export function stepWeapons(p: PlayerState, buttons: number, rules: Rules): Weap
   p.triggerHeld = trigger
   if (fires) {
     p.cooldown = weapon.interval
-    p.ammo--
+    if (!weapon.melee) p.ammo--
   }
   const wantsReload = p.ammo === 0 || (buttons & Button.Reload) !== 0
   if (p.reload === 0 && p.ammo < weapon.magazine && wantsReload) p.reload = weapon.reload

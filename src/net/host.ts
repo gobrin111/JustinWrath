@@ -92,9 +92,9 @@ export class HostSession {
   }
 
   #sendSnapshots(): void {
-    const { tick, phase, timer, players, helis, shots, impacts, rules } = this.game
+    const { tick, phase, timer, players, helis, packs, shots, impacts, rules } = this.game
     const data = encodeSnapshot(
-      { tick, ack: 0, phase, timer, players, helis, shots, impacts }, rules,
+      { tick, ack: 0, phase, timer, players, helis, packs, shots, impacts }, rules,
     )
     for (const c of this.#clients.values()) {
       if (c.stage === 'playing') c.conn.sendUnreliable(withAck(data, this.game.lastSeq(c.id)))

@@ -74,6 +74,8 @@ export class FlightTracker {
       }
       if (shownAge(f, now) < f.endAge) return true
       const { shooter, weapon, dir, target } = f
+      // A swing that met nothing but air
+      if (weapon.melee && target === null && f.endAge * weapon.speed * DT > weapon.range - 0.001) return false
       this.#emit({ type: 'impact', shooter, weapon, dir, target, pos: positionAt(f, f.endAge) })
       return false
     })

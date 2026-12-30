@@ -395,4 +395,6 @@ export const MALL: GameMap = {
     spawn(0, 12, true), spawn(-15.5, 4.8, true), spawn(15.8, -5.4, true), spawn(7.5, -12.2, true), spawn(-6, -9.6, true),
   ],
   killY: -10,
+  // Two on each floor, at opposite corners.
+  healthPacks: [vec(11, 0, -7.6), vec(-11.5, 0, 7), vec(10.5, UPPER, 9.6), vec(-10.5, UPPER, -9.8)],
 }

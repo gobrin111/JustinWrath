@@ -4,7 +4,7 @@ import { SolidWorld } from '../src/sim/collision.ts'
 import { validateMap } from '../src/sim/map.ts'
 import { Button, CROUCH_HEIGHT, RADIUS, STAND_HEIGHT, createPlayer, equipTier, stepPlayer } from '../src/sim/player.ts'
 import { DEFAULT_RULES as rules } from '../src/sim/rules.ts'
-import { vec } from '../src/sim/vec.ts'
+import { distance, vec } from '../src/sim/vec.ts'
 import { box, seeded } from './fixtures.ts'
 
 const fits = (world: SolidWorld, x: number, y: number, z: number, height = STAND_HEIGHT): boolean =>
@@ -53,6 +53,12 @@ for (const { name, map } of MAPS) {
       const near = [-1, 0, 1].some((di) => [-1, 0, 1].some((dj) =>
         levels.get(`${cellOf(pos.x) + di},${cellOf(pos.z) + dj}`)?.some((y) => Math.abs(y - pos.y) < 0.3)))
       expect(near, `spawn ${pos.x},${pos.y},${pos.z} is cut off`).toBe(true)
+    }
+    for (const pos of map.healthPacks ?? []) {
+      const at = `health pack ${pos.x},${pos.y},${pos.z}`
+      expect(fits(world, pos.x, pos.y + 0.02, pos.z), `${at} is inside something`).toBe(true)
+      expect(levels.get(`${cellOf(pos.x)},${cellOf(pos.z)}`)?.some((y) => Math.abs(y - pos.y) < 0.1), `${at} is cut off`).toBe(true)
+      for (const s of map.spawns) expect(distance(s.pos, pos), `${at} is on a spawn`).toBeGreaterThan(2.5)
     }
   }, 20_000)
 

@@ -39,6 +39,8 @@ async function pictures(): Promise<void> {
   const scenes: [string, string][] = [
     ['bar', `shoot(-7, 6.4, -0.75, 0, [[2, -3.4, 4.6, 2.2, 0], [3, 0.5, 5.2, 1.6, 1]], 0, [[0, -4.6, 1.5, 4.9, 1.2], [0, -3.4, 1.55, 3.9, 1.2]])`],
     ['launcher', `shoot(5.5, 6.6, 0.75, 1, [[4, -1, 5.4, -1.2, 0]], 0, [[1, 3.4, 1.5, 5.3, -2.2]], [1.2, 1.2, 4.2])`],
+    ['knife', `shoot(5.5, 6.6, 0.75, 2, [[4, 3.6, 5, -2.4, 2]])`],
+    ...[0.04, 0.085, 0.13, 0.25, 0.04, 0.09, 0.14, 0.25].map((t, i): [string, string] => [`knife-swing-${i + 1}`, `swing(${t}, ${i > 3}, 5.5, 6.6, 0.75, 2, [[4, 3.6, 5, -2.4, 2]])`]),
     ['kitchen', `shoot(11.4, 3.9, -0.5, 0, [[5, 14.4, -3.6, 2.6, 1]])`],
     ['tatami', `shoot(-6.9, 13, 0.9, 0, [[6, -14, 9.6, -1.9, 0, 0.42]], 0.42)`],
     ['tables', `shoot(-15.2, -7, -1.2, 1, [[7, -9.6, -9, 1.6, 0]])`],
@@ -63,6 +65,9 @@ async function mallPictures(): Promise<void> {
     ['mall-stairs', `shoot(-5.2, -6.4, 2.75, 0, [[6, -7.9, 1.9, 0.4, 0, 2.1]])`],
     ['mall-escalator', `shoot(-4.6, -10.6, -1.5, 0, [[7, 2.2, -9.8, 1.5, 0, 2.31]], 0, [], null, {}, 0.15)`],
     ['mall-upper', `shoot(15.8, 9, 0.3, 0, [[2, 14, -1, 3.4, 0, ${up}]], ${up})`],
+    ['mall-pack', `shoot(9.4, -5.4, ${Math.atan2(-1.6, 2.2)}, 0, [], 0, [], null, {}, -0.28)`],
+    ['mall-pack-far', `shoot(-5.5, 6.6, ${Math.PI / 2}, 0, [], 0, [], null, {}, -0.08)`],
+    ['mall-pack-upper', `shoot(6.5, 9.2, ${-Math.PI / 2 - 0.1}, 0, [], ${up}, [], null, {}, -0.12)`],
   ]
   for (const [name, script] of scenes) {
     await stage.evaluate(script)
@@ -119,8 +124,8 @@ async function flight(): Promise<void> {
   await page.waitForFunction(`document.querySelector('#weapon-name').textContent === 'Ebi Pods'`, null, { timeout: 5000 })
   await page.keyboard.down('KeyW')
   await page.waitForFunction('match.client.view(performance.now()).helis.some((h) => h.pos.y > 12)', null, { timeout: 15_000 })
-  // Unless inverted, moving the mouse down lowers the nose, just like looking down.
-  await move(0, 110)
+  // Like a real stick: pushing the mouse forward lowers the nose.
+  await move(0, -110)
   await page.waitForTimeout(1200)
   // A simulated click also reports a jump of the pointer, which would throw the stick over.
   await page.evaluate(`dispatchEvent(new MouseEvent('mousedown')); dispatchEvent(new MouseEvent('mouseup'))`)
@@ -130,7 +135,7 @@ async function flight(): Promise<void> {
   const mine = helis.find((h) => h.id === self.vehicle)!
   const nose = rotate(mine.rot, vec(0, 0, -1))
   console.log('flying at', Math.hypot(mine.vel.x, mine.vel.z).toFixed(1), 'm/s, nose', nose.y.toFixed(2), 'height', mine.pos.y.toFixed(1), 'rockets', self.ammo)
-  assert.ok(nose.y < -0.1, 'mouse down should lower the nose')
+  assert.ok(nose.y < -0.1, 'mouse forward should lower the nose')
   assert.ok(mine.vel.x * nose.x + mine.vel.z * nose.z > 1, 'and fly forward')
   assert.ok(self.ammo < 8, 'and fire a rocket')
   await page.keyboard.up('KeyW')
@@ -173,6 +178,14 @@ async function match(): Promise<void> {
   await host.keyboard.press('Digit2')
   await holding('Ebi Launcher')
   await shot(host, 'launcher-picked')
+  await host.keyboard.press('Digit3')
+  await holding('Sashimi Knife')
+  await host.evaluate(`match.client.on((e) => { if (e.type === 'shot' && e.local) window.swung = e.weapon.id })`)
+  // Nothing can be used until it has been drawn.
+  await host.waitForFunction('match.client.view(performance.now()).self.cooldown === 0', null, { timeout: 5000 })
+  await host.mouse.click(300, 200)
+  await host.waitForFunction(`window.swung === 'sashimi-knife'`, null, { timeout: 5000 })
+  await shot(host, 'knife-picked')
   await host.keyboard.press('Digit1')
   await holding('Maki Pistol')
   assert.equal(await host.locator('#ammo .used').count(), 3, 'swapping must not reload')

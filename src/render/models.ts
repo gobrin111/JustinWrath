@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { ARMS, ARM_TURN, ARM_X, HEAD_TILT, HIP, NECK, squash } from '../sim/body.ts'
 import { Builder } from './build.ts'
+import { SLASH_TIME } from './knife.ts'
 import { buildLauncher } from './launcher.ts'
 
 const NORI = 0x1c2f22
@@ -125,9 +126,42 @@ const wasabiGunGeometry = new Builder()
   .cylinder(0.05, 0.05, 0.16, INK, { y: 0.16, z: 0.05 }, 10)
   .build()
 
+/** Side view of the blade, pointing along +X with the cutting edge down. */
+function blade(edge: number, thickness: number): THREE.BufferGeometry {
+  const outline = new THREE.Shape()
+    .moveTo(0, -0.032).lineTo(0.36, -0.03).quadraticCurveTo(0.44, -0.024, 0.49, 0.022)
+    .lineTo(0.42, 0.022 - edge).quadraticCurveTo(0.4, 0.024 - edge * 1.1, 0.34, 0.026 - edge).lineTo(0, 0.028 - edge)
+  return new THREE.ExtrudeGeometry(outline, { depth: thickness, bevelEnabled: false, curveSegments: 8 })
+    .translate(0, 0, -thickness / 2).rotateY(Math.PI / 2)
+}
+
+/** A long sashimi slicer. The handle is a whole maki roll, cut end showing, and the guard is a slice of salmon. */
+const knifeGeometry = new Builder()
+  .add(blade(0, 0.008), 0x9fb0ba, { z: -0.09 })
+  .add(blade(0.036, 0.0095), 0xf2f7f8, { z: -0.09 })
+  .rounded(0.02, 0.04, 0.05, 0.006, BRASS, { z: -0.085 })
+  // Salmon with its white stripes
+  .rounded(0.066, 0.1, 0.03, 0.012, SALMON, { z: -0.058 })
+  .box(0.068, 0.007, 0.031, 0xffd2b8, { y: 0.026, z: -0.058, rz: 0.25 })
+  .box(0.068, 0.007, 0.031, 0xffd2b8, { y: 0, z: -0.058, rz: 0.25 })
+  .box(0.068, 0.007, 0.031, 0xffd2b8, { y: -0.026, z: -0.058, rz: 0.25 })
+  .rod(0.03, 0.03, 0.19, NORI, { z: 0.05 }, 18)
+  .rod(0.0312, 0.0312, 0.012, RICE, { z: 0.0 }, 18)
+  .rod(0.0312, 0.0312, 0.012, RICE, { z: 0.05 }, 18)
+  .rod(0.0312, 0.0312, 0.012, RICE, { z: 0.1 }, 18)
+  .rod(0.027, 0.027, 0.2, RICE, { z: 0.05 }, 18)
+  .rod(0.013, 0.013, 0.206, SALMON, { x: -0.005, z: 0.05 }, 10)
+  .ball(0.007, 0.007, 0.008, WASABI, { x: 0.013, y: 0.004, z: 0.152 })
+  .build()
+
 export function createWeapon(id: string): WeaponModel {
   if (id === 'maki-pistol') return makiPistol()
   if (id === 'ebi-launcher') return buildLauncher(material, loadedEbi)
+  if (id === 'sashimi-knife') {
+    const root = new THREE.Group()
+    root.add(mesh(knifeGeometry))
+    return { root, update: () => {} }
+  }
   if (id === 'wasabi-gun') {
     const root = new THREE.Group()
     root.add(mesh(wasabiGunGeometry))
@@ -190,6 +224,9 @@ export class Chef {
   #weapon: WeaponModel | null = null
   #weaponId = ''
   #stride = 0
+  /** Runs from 1 down to 0 during a knife swing. */
+  #swing = 0
+  #side = -1
 
   constructor(color: number) {
     this.#tint = new THREE.MeshLambertMaterial({ color })
@@ -207,6 +244,8 @@ export class Chef {
     this.root.add(this.#upper, ...this.#legs)
     this.pose({ pitch: 0, crouched: false, speed: 0, onGround: true }, 0)
   }
+
+  swing(): void { this.#swing = 1; this.#side = -this.#side }
 
   /** Nothing in their hands, for flying. */
   putAway(): void {
@@ -246,6 +285,12 @@ export class Chef {
     this.#head.rotation.x = p.pitch * HEAD_TILT
     this.#arms.position.y = ARMS * torso
     this.#arms.rotation.x = p.pitch
+    this.#swing = Math.max(0, this.#swing - dt / SLASH_TIME)
+    if (this.#weaponId === 'sashimi-knife') {
+      const arc = Math.sin(this.#swing * Math.PI)
+      this.#weapon!.root.rotation.set(0.7 - arc * 0.9, Math.sin(this.#swing * Math.PI * 2) * -1.1 * this.#side, arc * -1.4 * this.#side)
+      this.#weapon!.root.position.z = -0.46 - arc * 0.15
+    }
   }
 
   dispose(): void { this.#tint.dispose() }

@@ -3,10 +3,12 @@ export const DT = 1 / TICK_RATE
 /** Seconds to ticks. */
 export const ticks = (seconds: number): number => Math.round(seconds * TICK_RATE)
 
-/** Every weapon fires projectiles that fly straight at a constant speed. */
+/** Every weapon fires projectiles that fly straight at a constant speed. A blade's is unseen and only goes as far as an arm. */
 export interface WeaponDef {
   id: string
   name: string
+  /** Swung by hand: never runs out or reloads. */
+  melee?: boolean
   /** Damage of a direct hit. */
   damage: number
   headshotMultiplier: number
@@ -73,6 +75,8 @@ export interface Rules {
   /** Ticks without damage before health regenerates, and health gained per tick after that. */
   regenDelay: number
   regenPerTick: number
+  /** Health given by a pack, and ticks until the pack comes back. */
+  healthPack: { heals: number; respawn: number }
   /** All of these are ticks. */
   respawnDelay: number
   spawnProtection: number
@@ -98,6 +102,10 @@ export const DEFAULT_RULES: Rules = {
       id: 'ebi-launcher', name: 'Ebi Launcher', damage: 100, headshotMultiplier: 1, vsVehicle: 1.6, interval: ticks(0.4), automatic: false,
       magazine: 1, reload: ticks(1.4), speed: 24, radius: 0.1, range: 80, splash: { radius: 3.5, damage: 85, selfDamage: 0.25, selfKnockback: 11 },
     },
+    {
+      id: 'sashimi-knife', name: 'Sashimi Knife', melee: true, damage: 55, headshotMultiplier: 1, vsVehicle: 0.2, interval: ticks(0.45), automatic: true,
+      magazine: 1, reload: 1, speed: 60, radius: 0.2, range: 2, splash: null,
+    },
   ],
   killsPerTier: 5,
   freeWeapons: false,
@@ -105,6 +113,7 @@ export const DEFAULT_RULES: Rules = {
   maxHealth: 100,
   regenDelay: ticks(5),
   regenPerTick: 0.5,
+  healthPack: { heals: 50, respawn: ticks(15) },
   respawnDelay: ticks(2),
   spawnProtection: ticks(1.5),
   equipDelay: ticks(0.3),

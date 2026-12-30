@@ -34,7 +34,10 @@ export interface View {
   self: PlayerState | null
   others: PlayerState[]
   helis: HeliState[]
+  packs: { pos: Vec3; ready: boolean }[]
   projectiles: VisibleProjectile[]
+  /** Everyone's name and score. */
+  scores: readonly Score[]
   phase: Phase
   secondsLeft: number
 }
@@ -104,7 +107,8 @@ export class ClientSession {
   /** Current state for rendering. Call once per frame. */
   view(now: number): View {
     const latest = this.#snapshots.at(-1)
-    const base = { phase: this.phase, secondsLeft: (latest?.timer ?? 0) / TICK_RATE }
+    const packs = (this.map?.healthPacks ?? []).map((pos, i) => ({ pos, ready: latest?.packs[i] ?? false }))
+    const base = { packs, scores: this.scores, phase: this.phase, secondsLeft: (latest?.timer ?? 0) / TICK_RATE }
     if (!latest) return { self: null, others: [], helis: [], projectiles: [], ...base }
     let self: PlayerState | null = null
     const t = Math.min(1, Math.max(0, (now - this.#steppedAt) * TICKS_PER_MS))

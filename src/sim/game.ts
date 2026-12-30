@@ -39,6 +39,7 @@ export type GameEvent =
   | { type: 'hit'; attacker: number; target: number; damage: number; headshot: boolean; splash: boolean }
   | { type: 'kill'; killer: number | null; victim: number; weapon: string | null; headshot: boolean }
   | { type: 'tier'; id: number; tier: number; weapon: string }
+  | { type: 'heal'; id: number; pos: Vec3 }
   | { type: 'wreck'; heli: number; pos: Vec3 }
   | { type: 'phase'; phase: Phase; winner: number | null }
   | { type: 'scores'; scores: Score[] }
@@ -76,6 +77,9 @@ interface HeliEntry {
   history: { tick: number; life: number; alive: boolean; pos: Vec3; rot: HeliState['rot'] }[]
 }
 
+/** How close your feet must be to a health pack, sideways and up or down. */
+const PACK_REACH = 0.95
+const PACK_HEIGHT = 1.2
 const CRASH_CREDIT = ticks(10)
 const HELI_REGEN_DELAY = ticks(8)
 const MAX_REWIND = ticks(0.3)
@@ -98,6 +102,8 @@ export class Game {
 
   #players = new Map<number, Entry>()
   #helis: HeliEntry[] = []
+  /** Ticks until each health pack is back. */
+  #packs: number[] = []
   #flights: Flight[] = []
   #deaths: { tick: number; pos: Vec3 }[] = []
   #events: GameEvent[] = []
@@ -112,6 +118,7 @@ export class Game {
     this.map = map
     this.rules = rules
     this.#rand = rand
+    this.#packs = (map.healthPacks ?? []).map(() => 0)
     this.#helis = (map.helis ?? []).map((home, i) => ({
       state: createHeli(FIRST_HELI_ID + i, home, rules.heli), home, respawnIn: 0, emptyFor: 0, sinceDamage: 0, lastHit: null, history: [],
     }))
@@ -119,6 +126,8 @@ export class Game {
 
   get players(): PlayerState[] { return [...this.#players.values()].map((e) => e.state) }
   get helis(): HeliState[] { return this.#helis.map((h) => h.state) }
+  /** Which of the map's health packs can be picked up. */
+  get packs(): boolean[] { return this.#packs.map((left) => left === 0) }
   get flights(): readonly Flight[] { return this.#flights }
   /** Launches and player hits from the last few ticks. */
   get shots(): readonly Shot[] { return this.#shots }
@@ -171,6 +180,7 @@ export class Game {
     for (const e of this.#players.values()) this.#runCommands(e)
     for (const h of this.#helis) this.#stepHeliUpkeep(h)
     this.#stepFlights()
+    this.#stepPacks()
     for (const e of this.#players.values()) this.#upkeep(e)
     this.#deaths = this.#deaths.filter((d) => this.tick - d.tick < DEATH_MEMORY)
     this.#shots = this.#shots.filter((x) => this.tick - x.tick < RESEND)
@@ -203,6 +213,7 @@ export class Game {
   #startMatch(): void {
     this.#flights = []
     this.#deaths = []
+    this.#packs.fill(0)
     this.#setPhase('playing')
     const all = [...this.#players.values()]
     for (const h of this.#helis) this.#resetHeli(h)
@@ -425,6 +436,22 @@ export class Game {
       if (craft) targets.push({ id: h.state.id, crew: h.state.crew, ...craft })
     }
     return targets
+  }
+
+  #stepPacks(): void {
+    if (this.phase === 'ended') return
+    this.map.healthPacks?.forEach((pos, i) => {
+      if (this.#packs[i]! > 0 && --this.#packs[i]! > 0) return
+      // Left alone by anyone who doesn't need it. The closest person gets it.
+      const [taker] = this.players
+        .filter((p) => p.alive && !p.vehicle && p.health < this.rules.maxHealth && Math.abs(p.pos.y - pos.y) < PACK_HEIGHT &&
+          Math.hypot(p.pos.x - pos.x, p.pos.z - pos.z) < PACK_REACH)
+        .sort((a, b) => distance(a.pos, pos) - distance(b.pos, pos))
+      if (!taker) return
+      taker.health = Math.min(this.rules.maxHealth, taker.health + this.rules.healthPack.heals)
+      this.#packs[i] = this.rules.healthPack.respawn
+      this.#events.push({ type: 'heal', id: taker.id, pos })
+    })
   }
 
   #stepFlights(): void {

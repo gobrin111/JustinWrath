@@ -2,12 +2,15 @@ import * as THREE from 'three'
 import type { ClientEvent, View } from '../net/client.ts'
 import type { VisibleProjectile } from '../net/flights.ts'
 import { GUN, GUNNER, type HeliState, PILOT, pilotFocus } from '../sim/heli.ts'
-import { type PlayerState, eyeOf, weaponOf } from '../sim/player.ts'
+import { type PlayerState, eyeOf, heightOf, weaponOf } from '../sim/player.ts'
 import type { Rules, WeaponDef } from '../sim/rules.ts'
 import { Effects } from './effects.ts'
 import { Chef, type WeaponModel, createWeapon, material, playerColor, projectileGeometry } from './models.ts'
+import { HealthPacks } from './healthpack.ts'
 import { HeliModel, SEATS } from './heli.ts'
+import { SLASH_TIME, poseKnife } from './knife.ts'
 import { reloadTurn } from './launcher.ts'
+import { NameTag } from './nametag.ts'
 import { createMall } from './mall.ts'
 import { createRestaurant } from './restaurant.ts'
 import { createSandbox } from './sandbox.ts'
@@ -24,11 +27,13 @@ const CRUMBS: Record<string, readonly number[]> = {
   'maki-pistol': [0xfbf8ee, 0xfbf8ee, 0x1c2f22, 0xf0895f],
   'ebi-launcher': [0xe8b04c, 0xd8942f, 0xfbf8ee, 0xe8623a],
   'ebi-pods': [0xe8b04c, 0xd8942f, 0xfbf8ee, 0xe8623a],
+  'sashimi-knife': [0xfbf8ee, 0xf0895f, 0x1c2f22],
   'wasabi-gun': [0x8fc25a, 0xd9f2a8],
 }
 const HAND: Record<string, THREE.Vector3> = {
   'maki-pistol': new THREE.Vector3(0.29, -0.29, -0.66),
   'ebi-launcher': new THREE.Vector3(0.34, -0.44, -0.62),
+  'sashimi-knife': new THREE.Vector3(0.27, -0.23, -0.5),
   'wasabi-gun': new THREE.Vector3(0.12, -0.3, -0.62),
 }
 
@@ -48,11 +53,15 @@ export class GameRenderer {
   #handScene = new THREE.Scene()
   #handCamera = new THREE.PerspectiveCamera(58, 1, 0.01, 5)
   #effects = new Effects()
-  #chefs = new Map<number, { chef: Chef; life: number; ammo: number }>()
+  #packs = new HealthPacks()
+  #chefs = new Map<number, { chef: Chef; tag: NameTag }>()
   #shots = new Map<string, THREE.InstancedMesh>()
   #weapon: WeaponModel | null = null
   #weaponId = ''
   #kick = 0
+  /** Runs 0-1 through a knife slash. Slashes alternate between forehand and backhand. */
+  #slash = 1
+  #backhand = true
   #raise = 0
   #bob = 0
   #eyeHeight = 1.65
@@ -96,7 +105,7 @@ export class GameRenderer {
     // The level never moves, so its shadows are drawn just once.
     this.renderer.shadowMap.autoUpdate = false
     this.renderer.shadowMap.needsUpdate = true
-    this.scene.add(new THREE.HemisphereLight(0xfff6e8, level.bounce, level.ambient), sun, level.create(), this.#effects.root)
+    this.scene.add(new THREE.HemisphereLight(0xfff6e8, level.bounce, level.ambient), sun, level.create(), this.#effects.root, this.#packs.root)
 
     const key = new THREE.DirectionalLight(0xfff0d8, 2)
     key.position.set(-1, 3, 2)
@@ -121,10 +130,17 @@ export class GameRenderer {
   }
 
   onEvent(e: ClientEvent): void {
-    if (e.type === 'shot' && e.local) this.#kick = 1
+    if (e.type === 'shot') {
+      if (e.weapon.melee) { if (e.local) { this.#slash = 0; this.#backhand = !this.#backhand } else this.#chefs.get(e.shooter)?.chef.swing() }
+      else if (e.local) this.#kick = 1
+    }
     if (e.type === 'wreck') {
       this.#effects.blast(e.pos, 7)
       this.#effects.emit(e.pos, 220, [0xfbf8ee, 0xfbf8ee, 0xf0895f, 0xf3c94b, 0x1c2f22], { speed: 13, size: 0.2, life: 1.8 })
+    }
+    if (e.type === 'heal') {
+      const at = { x: e.pos.x, y: e.pos.y + 0.8, z: e.pos.z }
+      this.#effects.emit(at, 30, [0x4fae5b, 0xb6f0bd, 0xfbf8ee], { speed: 2.2, size: 0.07, life: 0.8, gravity: -2 })
     }
     if (e.type !== 'impact') return
     const colors = CRUMBS[e.weapon.id]!
@@ -148,8 +164,9 @@ export class GameRenderer {
     // From behind, you can see yourself flying.
     const visible = self && craft ? [...view.others, self] : view.others
     this.#updateHelis(view.helis, visible, rules, self?.id ?? null, dt)
-    this.#updateChefs(visible, view.helis, rules, dt)
+    this.#updateChefs(visible, view, rules, dt)
     this.#updateProjectiles(view.projectiles, self?.id ?? null, dt)
+    this.#packs.update(view.packs, dt)
     this.#effects.update(dt)
     this.renderer.clear()
     this.renderer.render(this.scene, this.#camera)
@@ -251,41 +268,54 @@ export class GameRenderer {
     position.y += Math.abs(Math.cos(this.#bob)) * sway - (1 - this.#raise) * 0.4 - dip * 0.16
     position.z += this.#kick * 0.045 * heavy
     rotation.set(this.#kick * 0.13 * heavy - dip * 0.9, 0.09 + turn * FEEDING_TURN, dip * 0.5)
+    this.#slash = Math.min(1, this.#slash + dt / SLASH_TIME)
+    if (def.melee) {
+      const sway = position.clone().sub(HAND[def.id]!)
+      poseKnife(weapon.root, this.#slash, this.#backhand, this.#raise)
+      position.add(sway)
+    }
   }
 
-  #updateChefs(others: PlayerState[], helis: HeliState[], rules: Rules, dt: number): void {
+  #updateChefs(others: PlayerState[], view: View, rules: Rules, dt: number): void {
     for (const p of others) {
       let entry = this.#chefs.get(p.id)
       if (!entry) {
-        entry = { chef: new Chef(playerColor(p.id)), life: p.life, ammo: p.ammo }
+        entry = { chef: new Chef(playerColor(p.id)), tag: new NameTag() }
         this.#chefs.set(p.id, entry)
+        entry.chef.root.add(entry.tag.sprite)
         this.scene.add(entry.chef.root)
       }
-      const { chef } = entry
+      const { chef, tag } = entry
+      // Your own is left out: you only see yourself when flying.
+      const name = p.id === view.self?.id ? '' : view.scores.find((s) => s.id === p.id)?.name ?? ''
       if (chef.root.visible && !p.alive) {
         const middle = { x: p.pos.x, y: p.pos.y + 0.9, z: p.pos.z }
         this.#effects.emit(middle, 60, [0xfbf8ee, playerColor(p.id), 0xfbf8ee, 0x1c2f22], { speed: 5, size: 0.09, life: 1.1 })
       }
       chef.root.visible = p.alive
       chef.root.position.copy(p.pos as THREE.Vector3)
-      const craft = p.vehicle ? helis.find((h) => h.id === p.vehicle) : undefined
+      const craft = p.vehicle ? view.helis.find((h) => h.id === p.vehicle) : undefined
       if (craft) {
         const rot = this.#dummy.quaternion.copy(craft.rot as THREE.Quaternion)
         chef.root.position.copy(SEATS[p.seat]!).applyQuaternion(rot).add(craft.pos as THREE.Vector3)
         chef.root.quaternion.copy(rot)
         chef.putAway()
         chef.pose({ pitch: 0, crouched: false, speed: 0, onGround: true, seated: true }, dt)
+        // Clear of the roof and rotor, the pilot's name on top
+        tag.update(name, 4.3, this.#camera, p.seat === PILOT ? 1 : 0)
         continue
       }
       chef.root.rotation.set(0, p.yaw, 0)
       const def = weaponOf(p, rules)
       chef.hold(def.id, p.ammo, reloadProgress(p, def))
       chef.pose({ pitch: p.pitch, crouched: p.crouched, speed: Math.hypot(p.vel.x, p.vel.z), onGround: p.onGround }, dt)
+      tag.update(name, heightOf(p) + 0.38, this.#camera)
     }
-    for (const [id, { chef }] of this.#chefs) {
+    for (const [id, { chef, tag }] of this.#chefs) {
       if (others.some((p) => p.id === id)) continue
       this.scene.remove(chef.root)
       chef.dispose()
+      tag.dispose()
       this.#chefs.delete(id)
     }
   }
